@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream Clipper</title>
+<style>
+:root{
+  --fog:#E4E8ED; --panel:#F6F7F9; --ink:#0E1A2B; --mute:#5F6D80; --line:#C6CED8;
+  --signal:#2D5BFF; --mark:#FF5A1F; --ok:#1E9E62; --warn:#C98A00; --bad:#D23B3B; --rail:#0E1A2B; --railink:#E8EDF4; --railmute:#8695AA;
+  --font:"Bahnschrift","Aptos","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root{--fog:#0F141C; --panel:#171E29; --ink:#E8EDF4; --mute:#8796AB; --line:#2B3647; --signal:#7094FF; --mark:#FF7A45; --rail:#0A0E14;}
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--fog);color:var(--ink);font:15px/1.45 var(--font);font-variant-numeric:tabular-nums}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
+
+.app{display:grid;grid-template-columns:290px 1fr;min-height:100%}
+aside{background:var(--rail);color:var(--railink);padding:26px 22px;display:flex;flex-direction:column;gap:22px;position:sticky;top:0;height:100vh;overflow:auto}
+aside h1{margin:0;font-size:26px;font-weight:700;letter-spacing:-.01em}
+aside .src{margin:4px 0 0;color:var(--railmute);font-size:13px;word-break:break-all}
+.lamps{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.lamps li{display:grid;grid-template-columns:12px 1fr;gap:3px 12px;align-items:center}
+.dot{width:10px;height:10px;border-radius:50%;background:#4B586B}
+.dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
+.lamps b{font-weight:600}
+.lamps small{grid-column:2;color:var(--railmute);font-size:12.5px;margin-top:-2px}
+.clipnow{background:var(--mark);color:#fff;border:0;border-radius:3px;padding:13px 14px;font-weight:700;font-size:16px;text-align:left}
+.clipnow:disabled{opacity:.35;cursor:not-allowed}
+.clipnow small{display:block;font-weight:400;font-size:12.5px;opacity:.9;margin-top:2px}
+aside h2{margin:0 0 6px;font-size:14px;font-weight:600;color:var(--railmute)}
+#busy{min-height:20px}
+#log{margin:0;padding:0;list-style:none;font-size:12.5px;color:var(--railmute);display:grid;gap:5px}
+#log li{word-break:break-word}
+
+main{padding:26px 30px 60px;min-width:0}
+.strip{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:14px 16px 10px}
+.strip header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.strip h2{margin:0;font-size:17px}
+.legend{display:flex;gap:16px;color:var(--mute);font-size:13px;flex-wrap:wrap}
+.legend i{display:inline-block;width:14px;height:0;border-top:2px solid;vertical-align:middle;margin-right:6px}
+canvas{display:block;width:100%;height:170px}
+
+.filters{display:flex;gap:6px;margin:26px 0 14px;flex-wrap:wrap;align-items:center}
+.filters button{background:transparent;border:1px solid var(--line);border-radius:3px;padding:6px 13px}
+.filters button[aria-pressed=true]{background:var(--ink);color:var(--fog);border-color:var(--ink)}
+.filters span{margin-left:auto;color:var(--mute);font-size:13px}
+
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:22px 16px}
+.tile{all:unset;display:block;cursor:pointer}
+.tile:focus-visible{outline:2px solid var(--signal);outline-offset:4px}
+.thumb{position:relative;aspect-ratio:9/16;background:var(--line);overflow:hidden;border-radius:2px}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb .score{position:absolute;left:0;bottom:0;right:0;padding:36px 10px 6px;color:#fff;background:linear-gradient(transparent,rgba(5,10,20,.82));font-size:46px;font-weight:700;line-height:1;letter-spacing:-.03em}
+.thumb .score small{font-size:14px;font-weight:400;opacity:.8;margin-left:2px;letter-spacing:0}
+.thumb .bar{position:absolute;left:0;bottom:0;height:4px;background:var(--signal)}
+.thumb .wait{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:12px;color:var(--mute);font-size:13px}
+.tile .t{margin:8px 0 2px;font-weight:600;font-size:14px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tile .m{color:var(--mute);font-size:12.5px}
+.tile.rejected{opacity:.4}
+.tile .badge{position:absolute;top:8px;left:8px;background:var(--ok);color:#fff;font-size:12px;font-weight:600;padding:2px 7px;border-radius:2px}
+.tile .err{color:var(--bad)}
+.empty{grid-column:1/-1;padding:46px 0;color:var(--mute);max-width:52ch}
+.empty b{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
+
+#drawer{position:fixed;inset:0;display:none;background:rgba(6,10,18,.55);z-index:5}
+#drawer.open{display:block}
+.sheet{position:absolute;top:0;right:0;bottom:0;width:min(940px,100%);background:var(--panel);overflow:auto;padding:24px;display:grid;grid-template-columns:minmax(220px,340px) 1fr;gap:26px;align-content:start}
+.sheet video{width:100%;aspect-ratio:9/16;background:#000;border-radius:2px;max-height:78vh;object-fit:contain}
+.sheet h3{margin:0 0 4px;font-size:22px;line-height:1.2}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.btn{background:var(--ink);color:var(--fog);border:0;border-radius:3px;padding:9px 15px;font-weight:600;text-decoration:none;display:inline-block}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn.good{background:var(--ok);color:#fff}
+.btn.danger{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+.field{display:grid;gap:4px;margin:10px 0}
+.field label{font-size:13px;color:var(--mute)}
+.field input,.field select,.field textarea{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 10px;width:100%;font-family:inherit;font-size:inherit;color:inherit}
+.field textarea{resize:vertical;min-height:68px}
+.voicebox{border:1px solid var(--line);border-radius:3px;padding:12px;margin:14px 0;background:rgba(127,127,127,.04)}
+.voicebox .vh{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:13px;color:var(--mute)}
+.voicebox .vtag{font-weight:600;color:var(--ink)}
+.btn.rec{background:var(--bad);color:#fff;border:0}
+.two{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.copybox{display:flex;gap:8px}
+.copybox input{flex:1}
+.reason{color:var(--mute);margin:6px 0 0}
+.close{position:absolute;top:14px;right:16px;background:none;border:0;font-size:28px;line-height:1;color:var(--mute)}
+#msg{min-height:22px;font-size:13.5px;margin-top:6px}
+#msg.bad{color:var(--bad)}
+
+@media (max-width:860px){
+  .app{grid-template-columns:1fr}
+  aside{position:static;height:auto}
+  main{padding:18px 14px 50px}
+  .sheet{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:no-preference){ .thumb .bar{transition:width .3s} }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div>
+      <h1>Stream Clipper</h1>
+      <p class="src" id="src">Starting...</p>
+    </div>
+    <ul class="lamps" id="lamps"></ul>
+    <button class="clipnow" id="clipnow" disabled>Clip the last <span id="cn">50</span> seconds<small>or press C</small></button>
+    <div>
+      <h2>Working on</h2>
+      <div id="busy">Idle</div>
+    </div>
+    <div>
+      <h2>Activity</h2>
+      <ul id="log"></ul>
+    </div>
+  </aside>
+
+  <main>
+    <section class="strip">
+      <header>
+        <h2>Loudness and chat</h2>
+        <div class="legend">
+          <span><i style="border-color:var(--ink)"></i>stream volume</span>
+          <span><i style="border-color:var(--mute);border-top-style:dashed"></i>normal level</span>
+          <span><i style="border-color:var(--signal);border-top-style:dashed"></i>clip line</span>
+          <span><i style="border-color:var(--mark);border-top-width:4px"></i>moment found</span>
+        </div>
+      </header>
+      <canvas id="hype" aria-label="Stream volume, chat activity and the moments found"></canvas>
+    </section>
+
+    <nav class="filters" id="filters">
+      <button data-f="all" aria-pressed="true">All clips</button>
+      <button data-f="best" aria-pressed="false">Best</button>
+      <button data-f="approved" aria-pressed="false">Approved</button>
+      <button data-f="rejected" aria-pressed="false">Rejected</button>
+      <span id="count"></span>
+    </nav>
+    <div id="grid"></div>
+  </main>
+</div>
+
+<div id="drawer" aria-hidden="true">
+  <div class="sheet" role="dialog" aria-label="Clip details">
+    <button class="close" id="close" aria-label="Close">&times;</button>
+    <div><video id="vid" controls playsinline></video></div>
+    <div>
+      <h3 id="d-title"></h3>
+      <p class="reason" id="d-meta"></p>
+      <p class="reason" id="d-reason"></p>
+      <div class="row">
+        <button class="btn good" id="b-approve">Approve</button>
+        <button class="btn ghost" id="b-reject">Reject</button>
+        <a class="btn ghost" id="b-dl" download>Download</a>
+        <button class="btn ghost" id="b-up">Upload to YouTube</button>
+        <button class="btn danger" id="b-del">Delete</button>
+      </div>
+      <div class="field"><label>Title</label>
+        <div class="copybox"><input id="d-t" readonly><button class="btn ghost" data-copy="d-t">Copy</button></div></div>
+      <div class="field"><label>Hashtags</label>
+        <div class="copybox"><input id="d-h" readonly><button class="btn ghost" data-copy="d-h">Copy</button></div></div>
+      <div class="field"><label>Change the cut (seconds inside the original footage, <span id="d-raw"></span> long)</label>
+        <div class="two">
+          <input id="d-s" type="number" step="0.1" min="0" aria-label="Start">
+          <input id="d-e" type="number" step="0.1" min="0" aria-label="End">
+          <select id="d-l" aria-label="Layout">
+            <option value="auto">Auto (AI face detect)</option>
+            <option value="blur">Blurred background</option>
+            <option value="split">Game on top, face below</option>
+            <option value="crop">Centre crop</option>
+          </select>
+        </div>
+      </div>
+      <div class="row"><button class="btn" id="b-re">Cut again</button></div>
+      <div class="voicebox">
+        <div class="vh"><span>Commentary voiceover (lowers game audio while speaking)</span><span class="vtag" id="d-vs">No voice</span></div>
+        <div class="field" style="margin:0 0 8px">
+          <textarea id="d-vt" rows="2" placeholder="Write your reaction/commentary line, or click Draft line..."></textarea>
+        </div>
+        <div class="row" style="margin:6px 0">
+          <select id="d-vv" aria-label="AI voice" style="flex:1;min-width:170px;background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 10px;color:inherit">
+            <option value="en-IN-PrabhatNeural">Prabhat (Indian English / Hinglish, Male)</option>
+            <option value="en-IN-NeerjaNeural">Neerja (Indian English / Hinglish, Female)</option>
+            <option value="hi-IN-MadhurNeural">Madhur (Hindi, Male)</option>
+            <option value="hi-IN-SwaraNeural">Swara (Hindi, Female)</option>
+            <option value="en-US-AndrewNeural">Andrew (US English, Male)</option>
+            <option value="en-US-AriaNeural">Aria (US English, Female)</option>
+          </select>
+          <button class="btn ghost" id="b-vdraft">Draft line</button>
+          <button class="btn" id="b-vadd">Add AI voice</button>
+        </div>
+        <div class="row" style="margin:8px 0 0">
+          <button class="btn ghost" id="b-vrec">Record my voice</button>
+          <button class="btn ghost" id="b-vclear">Remove voice</button>
+        </div>
+      </div>
+      <div class="row" style="margin:10px 0">
+        <button class="btn ghost" id="b-hfopen">Open in HyperFrames Studio</button>
+        <button class="btn ghost" id="b-hfrender">Render via HyperFrames</button>
+      </div>
+      <p class="reason" id="d-yt"></p>
+      <div id="msg" role="status"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let S = null, filter = 'all', openId = null, sig = '', openVideoKey = '';
+let mediaRec = null, recChunks = [], recTimer = null, recSec = 0, recStream = null;
+
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body||{})});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Something went wrong');
+  return j;
+}
+
+async function poll() {
+  try {
+    S = await (await fetch('/api/state')).json();
+    render();
+  } catch (e) { $('#src').textContent = 'The clipper has stopped. Start it again to keep clipping.'; }
+}
+
+function render() {
+  const modeText = {live:'Recording a live stream', vod:'Scanning a past stream', review:'Review only', idle:'Starting'}[S.mode] || S.mode;
+  $('#src').textContent = modeText + (S.source ? ': ' + S.source : '');
+  $('#cn').textContent = S.clipnow_seconds;
+  $('#clipnow').disabled = !S.live || S.lamps.recorder.s !== 'ok';
+  const names = {recorder:'Recorder', audio:'Audio', chat:'Chat', whisper:'Captions', ai:'Gemini', youtube:'YouTube'};
+  $('#lamps').innerHTML = Object.keys(names).map(k => {
+    const l = S.lamps[k];
+    return `<li><span class="dot ${l.s}"></span><b>${names[k]}</b><small>${esc(l.t)}</small></li>`;
+  }).join('');
+  $('#busy').textContent = (S.busy || 'Idle') + (S.queue ? `  (${S.queue} waiting)` : '');
+  $('#log').innerHTML = S.log.slice().reverse().map(l => `<li>${esc(l)}</li>`).join('');
+  drawHype();
+  renderGrid();
+  syncOpenClip();
+}
+
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function visible(c) {
+  if (filter === 'best') return c.status !== 'rejected' && c.score >= S.min_score && c.status !== 'processing';
+  if (filter === 'approved') return c.status === 'approved';
+  if (filter === 'rejected') return c.status === 'rejected';
+  return true;
+}
+
+function renderGrid() {
+  const list = S.clips.filter(visible);
+  if (filter === 'best') list.sort((a, b) => b.score - a.score || b.created - a.created);
+  const s = JSON.stringify(list.map(c => [c.id, c.status, c.score, c.title, c.duration, c.layout, c.youtube_url, c.uploading, c.voice_source, c.voice_rev])) + filter;
+  $('#count').textContent = `${list.length} of ${S.clips.length}`;
+  if (s === sig) return;
+  sig = s;
+  if (!list.length) {
+    $('#grid').innerHTML = S.clips.length
+      ? `<div class="empty"><b>No clips match this filter.</b>Try All clips.</div>`
+      : `<div class="empty"><b>No clips yet.</b>Clips appear here about a minute after a loud moment or a chat spike. You can also press C to clip the last ${S.clipnow_seconds} seconds.</div>`;
+    return;
+  }
+  $('#grid').innerHTML = list.map(c => {
+    const ready = c.status !== 'processing' && c.status !== 'error';
+    const thumb = ready
+      ? `<img loading="lazy" src="/clips/${c.id}/thumb.jpg?v=${Math.round(c.cut_start*10)}${Math.round(c.cut_end*10)}${c.layout}" alt=""><div class="score">${c.score}<small>/10</small></div><div class="bar" style="width:${c.score*10}%"></div>`
+      : `<div class="wait">${c.status === 'error' ? 'This clip failed' : 'Making this clip...'}</div>`;
+    const meta = c.status === 'error' ? `<span class="err">${esc(c.error || 'failed')}</span>` : `${esc(c.at || '')}${c.duration ? ', ' + c.duration + ' s' : ''}`;
+    return `<button class="tile ${c.status}" data-id="${c.id}"><div class="thumb">${thumb}${c.youtube_url?'<span class="badge">On YouTube</span>':c.uploading?'<span class="badge" style="background:var(--warn)">Uploading</span>':c.voice_source?'<span class="badge" style="background:var(--signal)">Voiced</span>':c.status==='approved'?'<span class="badge">Approved</span>':''}</div><div class="t">${esc(c.title)}</div><div class="m">${meta}</div></button>`;
+  }).join('');
+}
+
+function drawHype() {
+  const cv = $('#hype'), dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W*dpr) { cv.width = W*dpr; cv.height = H*dpr; }
+  const g = cv.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H);
+  const css = getComputedStyle(document.documentElement), col = n => css.getPropertyValue(n).trim();
+  const P = S.hype.points;
+  if (!P.length) { g.fillStyle = col('--mute'); g.font = '14px sans-serif'; g.fillText(S.mode === 'review' ? 'Review only: nothing is being recorded. Start a live run or scan a past stream to see the volume line here.' : 'Waiting for audio...', 8, 24); return; }
+  const tEnd = P[P.length-1][0] + 1;
+  const span = S.live ? 300 : Math.max(60, tEnd - P[0][0]);
+  const t0 = tEnd - span, X = t => (t - t0) / span * W;
+  const lo = -60, hi = 0, Y = d => 6 + (hi - d) / (hi - lo) * (H - 34);
+  // chat bars
+  const ch = S.hype.chat.filter(c => c[0] + S.hype.bucket >= t0), mx = Math.max(5, ...ch.map(c => c[1]));
+  g.fillStyle = col('--signal'); g.globalAlpha = .28;
+  ch.forEach(c => { const h = c[1] / mx * 48, x = X(c[0]), w = Math.max(1, S.hype.bucket / span * W - 1); g.fillRect(x, H - 6 - h, w, h); });
+  g.globalAlpha = 1;
+  // baseline and clip line
+  const line = (fn, color, dash) => { g.beginPath(); g.setLineDash(dash); g.strokeStyle = color; g.lineWidth = 1.5; let on = false;
+    P.forEach(p => { const v = fn(p); if (v == null || p[0] < t0) { on = false; return; } const x = X(p[0]), y = Y(v); on ? g.lineTo(x, y) : g.moveTo(x, y); on = true; }); g.stroke(); g.setLineDash([]); };
+  line(p => p[2], col('--mute'), [5,4]);
+  line(p => p[2] == null ? null : p[2] + S.hype.over, col('--signal'), [5,4]);
+  line(p => p[1], col('--ink'), []);
+  // moments
+  g.strokeStyle = col('--mark'); g.fillStyle = col('--mark'); g.lineWidth = 3; g.font = '12px sans-serif';
+  S.hype.marks.filter(m => m[0] >= t0).forEach(m => { const x = X(m[0]); g.beginPath(); g.moveTo(x, 4); g.lineTo(x, H - 4); g.stroke(); g.fillText(m[1], Math.min(x + 5, W - 44), 16); });
+  // time axis
+  g.fillStyle = col('--mute'); g.font = '12px sans-serif';
+  const ticks = S.live ? [0,60,120,180,240,300] : [0,.25,.5,.75,1].map(f => f * span);
+  ticks.forEach(s => { const t = S.live ? tEnd - s : t0 + s; const lbl = S.live ? (s ? '-' + s/60 + ' min' : 'now') : Math.floor(t/60) + ':' + String(Math.floor(t%60)).padStart(2,'0');
+    g.textAlign = s === (S.live ? 0 : span) ? 'right' : 'left'; g.fillText(lbl, S.live ? X(t) : X(t), H - 8 - 52); });
+  g.textAlign = 'left';
+}
+
+function clipVideoKey(c) { return `${c.cut_start}-${c.cut_end}-${c.layout}-${c.voice_rev || 0}`; }
+
+function syncOpenClip() {
+  if (!openId || !S) return;
+  const c = S.clips.find(x => x.id === openId); if (!c) return;
+  const vs = c.voice_source === 'ai' ? 'AI voice added' : c.voice_source === 'mic' ? 'Mic voice added' : 'No voice';
+  $('#d-vs').textContent = c.status === 'processing' ? 'Rendering...' : vs;
+  $('#b-vclear').disabled = !c.voice_source || !c.has_raw || c.status === 'processing';
+  $('#b-vadd').disabled = !c.has_raw || c.status === 'processing';
+  if (!mediaRec) $('#b-vrec').disabled = !c.has_raw || c.status === 'processing';
+  const k = clipVideoKey(c);
+  if (c.status !== 'processing' && k !== openVideoKey) {
+    openVideoKey = k;
+    const v = $('#vid');
+    v.src = `/clips/${c.id}/clip.mp4?v=${k}`;
+    v.load();
+    $('#b-dl').href = `/clips/${c.id}/clip.mp4?v=${k}`;
+  }
+}
+
+// ---- drawer
+function openClip(id) {
+  const c = S.clips.find(x => x.id === id); if (!c) return;
+  openId = id; $('#msg').textContent = ''; $('#msg').className = '';
+  openVideoKey = clipVideoKey(c);
+  const v = $('#vid'); v.src = `/clips/${id}/clip.mp4?v=${openVideoKey}`;
+  $('#d-title').textContent = c.title;
+  $('#d-meta').textContent = `Score ${c.score}/10 (${c.score_source}), ${c.at || ''}, found by ${(c.kinds||[]).join(' + ')}`;
+  $('#d-reason').textContent = c.reason || '';
+  $('#d-t').value = c.title; $('#d-h').value = (c.hashtags || []).map(h => '#' + String(h).replace(/^#/, '')).join(' ');
+  $('#d-raw').textContent = c.raw_dur + ' s'; $('#d-s').value = c.cut_start; $('#d-e').value = c.cut_end; $('#d-l').value = c.layout;
+  $('#d-vt').value = c.voice_text || '';
+  $('#d-vv').value = c.voice_name || S.voice_default || 'en-IN-PrabhatNeural';
+  syncOpenClip();
+  $('#b-dl').href = `/clips/${id}/clip.mp4?v=${openVideoKey}`; $('#b-dl').setAttribute('download', (c.title || id).replace(/[^\w ]+/g, '').trim().replace(/ +/g, '_') + '.mp4');
+  $('#b-re').disabled = !c.has_raw; $('#b-re').textContent = c.has_raw ? 'Cut again' : 'Original footage was deleted';
+  const up = $('#b-up'); up.disabled = !!(c.youtube_url || c.uploading); up.textContent = c.youtube_url ? 'Uploaded' : c.uploading ? 'Uploading...' : 'Upload to YouTube';
+  $('#d-yt').innerHTML = c.youtube_url ? `On YouTube: <a href="${esc(c.youtube_url)}" target="_blank" rel="noopener">${esc(c.youtube_url)}</a>` : (c.upload_error ? 'Upload problem: ' + esc(c.upload_error) : '');
+  $('#drawer').classList.add('open'); $('#drawer').setAttribute('aria-hidden', 'false'); $('#close').focus();
+}
+function stopRecCleanup() {
+  clearInterval(recTimer); recTimer = null;
+  if (recStream) { recStream.getTracks().forEach(t => t.stop()); recStream = null; }
+  mediaRec = null;
+  const b = $('#b-vrec'); b.classList.remove('rec'); b.textContent = 'Record my voice';
+  $('#vid').muted = false;
+}
+function closeClip() {
+  if (mediaRec && mediaRec.state !== 'inactive') { mediaRec.onstop = null; mediaRec.stop(); }
+  stopRecCleanup();
+  $('#drawer').classList.remove('open'); $('#drawer').setAttribute('aria-hidden', 'true');
+  const v = $('#vid'); v.pause(); v.removeAttribute('src'); v.load(); openId = null; openVideoKey = '';
+}
+async function act(fn, ok) { try { await fn(); if (ok) { $('#msg').className = ''; $('#msg').textContent = ok; } await poll(); } catch (e) { $('#msg').className = 'bad'; $('#msg').textContent = e.message; } }
+
+$('#grid').addEventListener('click', e => { const t = e.target.closest('.tile'); if (t) openClip(t.dataset.id); });
+$('#close').onclick = closeClip;
+$('#drawer').addEventListener('click', e => { if (e.target.id === 'drawer') closeClip(); });
+$('#b-approve').onclick = () => act(() => post(`/api/clip/${openId}/status`, {status:'approved'}), 'Approved.');
+$('#b-reject').onclick = () => act(async () => { await post(`/api/clip/${openId}/status`, {status:'rejected'}); closeClip(); });
+$('#b-up').onclick = () => act(() => post(`/api/clip/${openId}/upload`), 'Upload started. It appears on your channel in a few minutes.');
+$('#b-del').onclick = () => { if (confirm('Delete this clip and its original footage?')) act(async () => { await post(`/api/clip/${openId}/delete`); closeClip(); }); };
+$('#b-re').onclick = () => act(async () => { await post(`/api/clip/${openId}/rerender`, {start:+$('#d-s').value, end:+$('#d-e').value, layout:$('#d-l').value}); closeClip(); });
+$('#b-vdraft').onclick = () => act(async () => {
+  const b = $('#b-vdraft'); b.disabled = true; b.textContent = 'Drafting...';
+  try { const r = await post(`/api/clip/${openId}/draft`); $('#d-vt').value = r.text || ''; }
+  finally { b.disabled = false; b.textContent = 'Draft line'; }
+}, 'Draft ready — edit it to make it yours, then press Add AI voice.');
+$('#b-vadd').onclick = () => act(async () => {
+  const b = $('#b-vadd'); b.disabled = true; b.textContent = 'Generating...';
+  try { await post(`/api/clip/${openId}/voice`, {text:$('#d-vt').value, voice:$('#d-vv').value}); }
+  finally { b.disabled = false; b.textContent = 'Add AI voice'; }
+}, 'AI voice queued — updating clip...');
+$('#b-vclear').onclick = () => act(() => post(`/api/clip/${openId}/voice_clear`), 'Removing voiceover...');
+$('#b-hfopen').onclick = () => act(async () => {
+  const b = $('#b-hfopen'); b.disabled = true; b.textContent = 'Opening...';
+  try {
+    const r = await post(`/api/clip/${openId}/hf_preview`);
+    if (r.url) window.open(r.url, '_blank', 'noopener');
+  } finally { b.disabled = false; b.textContent = 'Open in HyperFrames Studio'; }
+}, 'HyperFrames Studio opened in your browser.');
+$('#b-hfrender').onclick = () => act(() => post(`/api/clip/${openId}/hf_render`), 'HyperFrames render queued — updating clip...');
+$('#b-vrec').onclick = async () => {
+  if (mediaRec && mediaRec.state === 'recording') { mediaRec.stop(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('#msg').className = 'bad'; $('#msg').textContent = 'Microphone access is unavailable in this window (try opening http://127.0.0.1:8770 in Chrome/Edge).'; return;
+  }
+  const cid = openId;
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({audio: true});
+    recChunks = [];
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+    mediaRec = mime ? new MediaRecorder(recStream, {mimeType: mime}) : new MediaRecorder(recStream);
+    mediaRec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+    mediaRec.onstop = () => {
+      const blob = new Blob(recChunks, {type: mediaRec?.mimeType || 'audio/webm'});
+      stopRecCleanup();
+      const rd = new FileReader();
+      rd.onload = () => {
+        const b64 = String(rd.result || '').split(',')[1] || '';
+        act(() => post(`/api/clip/${cid}/voice_upload`, {audio_b64: b64, mime: blob.type}), 'Mic recording uploaded — mixing into clip...');
+      };
+      rd.readAsDataURL(blob);
+    };
+    const v = $('#vid'); v.muted = true; v.currentTime = 0; v.play().catch(() => {});
+    mediaRec.start();
+    recSec = 0;
+    const b = $('#b-vrec'); b.classList.add('rec'); b.textContent = 'Stop & apply (0s)';
+    recTimer = setInterval(() => { recSec++; b.textContent = `Stop & apply (${recSec}s)`; }, 1000);
+    $('#msg').className = ''; $('#msg').textContent = 'Recording your voice (video is muted to prevent echo). Click Stop & apply when done.';
+  } catch (e) {
+    stopRecCleanup();
+    $('#msg').className = 'bad'; $('#msg').textContent = 'Microphone error: ' + (e.message || e);
+  }
+};
+document.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { const i = $('#' + b.dataset.copy); try { await navigator.clipboard.writeText(i.value); } catch { i.select(); document.execCommand('copy'); } b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1200); });
+$('#clipnow').onclick = () => post('/api/clipnow').then(poll).catch(e => alert(e.message));
+$('#filters').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; filter = b.dataset.f; document.querySelectorAll('#filters button').forEach(x => x.setAttribute('aria-pressed', x === b)); sig = ''; renderGrid(); });
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input,select,textarea')) return;
+  if (e.key === 'Escape') closeClip();
+  if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && S && S.live && !$('#clipnow').disabled) $('#clipnow').click();
+});
+window.addEventListener('resize', () => S && drawHype());
+poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>

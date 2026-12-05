@@ -1,0 +1,9 @@
+numpy
+yt-dlp
+chat-downloader
+faster-whisper
+google-genai
+google-api-python-client
+google-auth-oauthlib
+edge-tts
+opencv-python

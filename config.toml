@@ -1,0 +1,83 @@
+# ===================== Stream Clipper settings =====================
+# Change a value, save the file, restart the clipper.
+
+[stream]
+game = "GTA 6"                 # always used in titles, so the AI never guesses the wrong game
+language = "hinglish"          # hinglish | hindi | english | any Whisper language code (es, pt, ...)
+handle = "@yourhandle"         # printed at the bottom of every clip ("" to hide it)
+style_hint = "fast, funny, high-energy gameplay reactions"   # tells the AI what works on your channel
+
+[clip]
+pre_seconds = 38               # seconds BEFORE the moment (the build-up)
+post_seconds = 14              # seconds AFTER the moment (the reaction)
+manual_seconds = 50            # length of a "Clip it now" clip (the last N seconds)
+merge_seconds = 40             # two signals closer than this become one clip
+buffer_minutes = 6             # how much of the live stream is kept on disk while recording
+raw_keep_days = 7              # delete original footage after N days (finished clips are kept)
+
+[triggers]
+# --- loud moment (measured on the stream audio) ---
+shout_over_db = 10             # dB above the normal volume = loud moment. Lower = more clips
+sustain_seconds = 2            # must stay loud this many seconds in a row
+min_loud_db = -30              # never fire below this level (dBFS, 0 is the maximum)
+talk_floor_db = -45            # quieter than this is silence and not used for the "normal" level
+baseline_seconds = 180         # "normal volume" = median of the last N seconds
+min_baseline_seconds = 30      # wait this long before the first loud-moment trigger
+cooldown_seconds = 40          # pause after a loud-moment trigger
+# --- live chat (YouTube / Twitch) ---
+chat_enabled = true
+chat_bucket_seconds = 10       # chat is counted in buckets of this length
+chat_ratio = 2.5               # bucket >= ratio x normal (median of the last 3 minutes) = moment
+chat_min_messages = 5          # ...and at least this many messages
+chat_warmup_seconds = 300      # ignore the first N seconds (everyone says "hi")
+chat_delay_seconds = 12        # chat reacts late, so the moment is placed this far back
+hype_min_messages = 4          # this many hype-word messages in one bucket = moment
+hype_words = ["clip", "clip it", "lol", "lmao", "omg", "wtf", "bruh", "haha", "😂", "🤣", "💀"]
+
+[layout]
+style = "blur"                 # blur | split | crop
+#   blur  = whole stream picture in the middle with a blurred copy behind it (works for any stream)
+#   split = top half: game, bottom half: facecam (set both regions below)
+#   crop  = centre crop of the picture
+# Regions are fractions of the picture: [x, y, width, height], each from 0 to 1.
+# Run "python clipper.py snapshot <link>" to see the boxes drawn on a real frame.
+game_region = [0.0, 0.0, 1.0, 1.0]
+face_region = [0.70, 0.62, 0.30, 0.38]
+encoder = "auto"               # auto | gpu | cpu
+
+[captions]
+enabled = true
+style = "streamer"             # streamer | hormozi | beast | neon | clean
+words_per_group = 3            # words shown at the same time
+highlight = "FFDD00"           # colour (RGB hex) of the word being spoken
+swear_words = ["fuck", "shit", "bitch", "bc", "mc", "madarchod", "behenchod", "bhosdike", "bsdk", "chutiya", "gaand"]
+
+[whisper]
+model = "auto"                 # auto = large-v3 on an NVIDIA GPU, small on CPU
+prompt = "Yaar ye kya hua! Bhai dekh dekh, are nahi nahi, gaadi utha le."   # nudges Roman-letter Hinglish
+
+[ai]
+enabled = true                 # needs GEMINI_API_KEY in .env, otherwise a simple built-in score is used
+model = "gemini-flash-latest"  # change this if Google retires the name
+retries = 2                    # extra tries when Gemini is busy
+min_score = 6                  # the "Best" filter on the review page shows clips at or above this
+# Backup brain on your own PC (via Ollama, https://ollama.com). Used when Gemini fails or has no key.
+local_enabled = true
+local_model = "qwen2.5:3b"     # ~1.9 GB, best fit for 2 GB MX450 GPU + laptop RAM
+local_url = "http://localhost:11434"
+local_timeout = 240            # seconds to wait for the local model
+
+[upload]
+# Nothing is uploaded automatically. These settings only apply when you press "Upload to YouTube" on a clip
+# (that button needs a one-time "python clipper.py login", see README).
+privacy = "private"            # private | unlisted | public  (new API projects are forced to private)
+category_id = "20"             # 20 = Gaming
+credit_source = true           # add "Clipped from <stream link>" to the description
+
+[review]
+port = 8770
+open_browser = true
+
+[voice]
+voice = "en-IN-PrabhatNeural"  # default Microsoft voice (en-IN-PrabhatNeural, en-IN-NeerjaNeural, hi-IN-MadhurNeural, hi-IN-SwaraNeural)
+delay_seconds = 0.4            # start voiceover this many seconds into the clip

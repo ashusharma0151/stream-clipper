@@ -1,0 +1,19 @@
+# Python / Virtualenv / Build
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+build/
+dist/
+
+# Node / HyperFrames
+node_modules/
+
+# Local data, clips, and logs
+data/
+
+# Secrets and OAuth tokens (never commit!)
+.env
+client_secret.json
+youtube_token.json
+*.log
