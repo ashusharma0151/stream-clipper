@@ -5,18 +5,19 @@ import json
 import os
 import queue
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
 
 from .ai import apply_ai_words, gemini_analyze, heuristic, local_analyze, transcribe
 from .captions import build_ass, snap_point
-from .config import CLIPS_DIR
+from .config import BUF_DIR, CLIPS_DIR
 from .hyperframes import preview_hyperframes, render_hyperframes
-from .media import FFMPEG, audio_chunks, db_per_second, has_audio, pick_encoder, run
+from .media import FFMPEG, FileSource, LiveSource, Recorder, audio_chunks, db_per_second, download_vod, has_audio, live_status, pick_encoder, run
 from .reframe import layout_filter, resolve_layout
-from .state import STATE, T0, lamp, log
-from .triggers import AudioTrigger, ChatTrigger
+from .state import STATE, lamp, log, now_rel
+from .triggers import AudioTrigger, ChatTrigger, chat_live_loop, chat_ticker, chat_vod_times
 from .voice import build_voice_audio_filter, draft_commentary, save_mic_voiceover, synth_voiceover
 from .youtube import youtube_upload
 
@@ -61,12 +62,165 @@ class App:
         self.extracting = 0
         self.vod_mode = mode == "vod"
         self._worker: threading.Thread | None = None
+        self._job_thread: threading.Thread | None = None
+        self._job_lock = threading.Lock()
         CLIPS_DIR.mkdir(parents=True, exist_ok=True)
         self.load_clips()
         self.cleanup_raw()
 
+    def is_job_running(self) -> bool:
+        return self._job_thread is not None and self._job_thread.is_alive()
+
     def stop_job(self):
         STATE.stop.set()
+
+    def _reset_for_run(self, mode: str, source: str, vod_mode: bool):
+        STATE.reset_run(mode, source)
+        self.mode = mode
+        self.vod_mode = vod_mode
+        self.draining = False
+        with self.lock:
+            self.pending.clear()
+            self.accepted.clear()
+        self.audio = AudioTrigger(self.cfg.triggers, self.emit_moment_audio)
+        self.chat = None
+        self.ensure_worker()
+
+    def run_vod(self, src: str, top: int = 8, chat_url: str | None = None):
+        is_url = src.lower().startswith(("http://", "https://"))
+        self._reset_for_run("vod", src, vod_mode=True)
+        try:
+            STATE.busy = "Downloading video..." if is_url else "Opening video file..."
+            path = download_vod(src) if is_url else Path(src)
+            if not path.exists():
+                raise RuntimeError(f"file not found: {path}")
+            chat_src = chat_url or (src if is_url else None)
+            self.source = FileSource(path)
+            dur = self.source.duration
+            log(f"scanning {dur / 60:.0f} minutes of video for moments")
+            lamp("recorder", "off", "reading a file")
+            t = 0.0
+            lamp("audio", "warn", "scanning")
+            STATE.busy = "Scanning audio for loud moments..."
+            for chunk in audio_chunks(path):
+                if STATE.stop.is_set():
+                    break
+                dbs = db_per_second(chunk)
+                self.audio.feed(t, dbs)
+                t += len(dbs)
+            lamp("audio", "ok", "scanned")
+            self.chat = ChatTrigger(self.cfg.triggers, lambda k, tt, s, d: self.add_moment(k, tt, s, d), 0.0)
+            if chat_src and self.cfg.triggers.chat_enabled and not STATE.stop.is_set():
+                try:
+                    lamp("chat", "warn", "reading the chat replay")
+                    STATE.busy = "Reading chat replay..."
+                    log("reading the chat replay (this can take a few minutes for long streams)")
+                    for tt, text in chat_vod_times(chat_src):
+                        if STATE.stop.is_set():
+                            break
+                        self.chat.msg(tt, text)
+                    self.chat.close_through(dur)
+                    lamp("chat", "ok", "chat replay scanned")
+                except ImportError:
+                    lamp("chat", "warn", "chat-downloader not installed")
+                except Exception as e:
+                    lamp("chat", "warn", "no chat replay")
+                    log(f"no chat replay found: {str(e)[:120]}")
+            else:
+                lamp("chat", "off", "no chat link given")
+            with self.lock:
+                self.pending.sort(key=lambda p: -(p["strength"] + len(p["kinds"])))
+                keep = top or 8
+                if len(self.pending) > keep:
+                    log(f"{len(self.pending)} moments found, keeping the strongest {keep} (use --top to change)")
+                    self.pending = self.pending[:keep]
+                if not self.pending:
+                    log("no moments found. Lower shout_over_db in config.toml and try again.")
+            self.extractor_loop(until_idle=True)
+            self.render_q.join()
+        finally:
+            STATE.stop.set()
+            STATE.busy = ""
+
+    def run_live(self, url: str, simulate: bool = False, top: int | None = None):
+        if not simulate:
+            status = live_status(url)
+            if status == "is_upcoming":
+                log("the stream has not started yet, waiting (checking every 30 s)")
+                STATE.reset_run("live", url)
+                STATE.busy = "Waiting for live stream to start..."
+                while live_status(url) == "is_upcoming" and not STATE.stop.is_set():
+                    time.sleep(30)
+                if STATE.stop.is_set():
+                    return
+                status = live_status(url)
+            if status != "is_live":
+                log(f"this link is not live right now ({status}), so I will scan it like a past stream instead")
+                return self.run_vod(url, top=top or 8)
+        self._reset_for_run("live", ("practice file " + url) if simulate else url, vod_mode=False)
+        try:
+            self.source = LiveSource(self.cfg)
+            self.chat = ChatTrigger(self.cfg.triggers, lambda k, t, s, d: self.add_moment(k, t, s, d), now_rel())
+            shutil.rmtree(BUF_DIR, ignore_errors=True)
+            BUF_DIR.mkdir(parents=True, exist_ok=True)
+            threading.Thread(target=self.extractor_loop, daemon=True, name="extractor").start()
+            threading.Thread(target=chat_ticker, args=(self,), daemon=True).start()
+            if simulate:
+                lamp("chat", "off", "no chat in practice mode")
+            else:
+                threading.Thread(target=chat_live_loop, args=(self, url), daemon=True).start()
+            rec = Recorder(self, url, simulate)
+            rt = threading.Thread(target=rec.run, daemon=True)
+            rt.start()
+            log("watching the stream.")
+            while rt.is_alive() and not STATE.stop.is_set():
+                time.sleep(0.5)
+            STATE.stop.set()
+            rt.join(15)
+            self.draining = True
+            self.render_q.join()
+        finally:
+            STATE.stop.set()
+            STATE.busy = ""
+
+    def start_job(self, source: str, mode: str = "vod", top: int = 8, game: str | None = None, layout: str | None = None):
+        src = (source or "").strip().strip('"').strip("'")
+        if not src:
+            raise ValueError("paste a stream/video link or choose a video file first")
+        if mode not in ("vod", "live", "simulate"):
+            raise ValueError("unknown mode")
+        is_url = src.lower().startswith(("http://", "https://"))
+        if (mode in ("vod", "simulate") or not is_url) and not is_url and not Path(src).exists():
+            raise ValueError(f"video file not found: {src}")
+        with self._job_lock:
+            if self.is_job_running():
+                raise RuntimeError("a clipping job is already running (press Stop first)")
+            if game and game.strip():
+                self.cfg.stream.game = game.strip()
+            if layout in ("auto", "blur", "split", "crop"):
+                self.cfg.layout.style = layout
+            top_n = max(1, min(30, int(top or 8)))
+
+            def _runner():
+                try:
+                    if mode == "vod":
+                        self.run_vod(src, top=top_n)
+                    elif mode == "simulate":
+                        self.run_live(src, simulate=True)
+                    else:
+                        self.run_live(src, simulate=False, top=top_n)
+                except Exception as e:
+                    log(f"job failed: {e}")
+                    lamp("recorder", "bad", str(e)[:80])
+                finally:
+                    self.mode = "review"
+                    self.vod_mode = False
+                    STATE.mode = "review"
+                    STATE.busy = ""
+                    log("done. Ready for another video or review.")
+
+            self._job_thread = threading.Thread(target=_runner, daemon=True, name="job")
+            self._job_thread.start()
 
     def ensure_worker(self):
         if self._worker is None or not self._worker.is_alive():
@@ -134,7 +288,7 @@ class App:
             item = {"t": t, "kinds": {kind}, "strength": float(strength), "detail": [detail], "win": win,
                     "created": time.time()}
             self.pending.append(item)
-            label = time.strftime("%H:%M:%S", time.localtime(T0 + t)) if not self.vod_mode else f"{int(t // 60)}:{int(t % 60):02d}"
+            label = time.strftime("%H:%M:%S", time.localtime(STATE.t0 + t)) if not self.vod_mode else f"{int(t // 60)}:{int(t % 60):02d}"
             log(f"moment found at {label} ({kind}): {detail}")
 
     def clip_now(self):
@@ -188,7 +342,7 @@ class App:
             STATE.busy = "Pulling the footage for a new clip"
         a2, b2 = self.source.extract(a, b, d / "raw.mp4")
         meta["raw_start"], meta["raw_dur"] = round(a2, 2), round(b2 - a2, 2)
-        meta["at"] = (time.strftime("%H:%M:%S", time.localtime(T0 + item["t"])) if not self.vod_mode
+        meta["at"] = (time.strftime("%H:%M:%S", time.localtime(STATE.t0 + item["t"])) if not self.vod_mode
                       else f"{int(item['t'] // 60)}:{int(item['t'] % 60):02d} into the video")
         self.save_meta(meta)
         self.render_q.put({"type": "new", "id": cid, "item": item})
@@ -198,8 +352,6 @@ class App:
             try:
                 job = self.render_q.get(timeout=0.5)
             except queue.Empty:
-                if STATE.stop.is_set() and self.render_q.empty() and not self.pending and self.extracting == 0:
-                    break
                 continue
             try:
                 jtype = job["type"]

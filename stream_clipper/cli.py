@@ -10,25 +10,14 @@ import threading
 import time
 from pathlib import Path
 
-from .config import BASE, BUF_DIR, DATA, load_config, load_env
+from .config import BASE, DATA, load_config, load_env
 from .hyperframes import find_hyperframes
-from .media import FFMPEG, FileSource, LiveSource, Recorder, audio_chunks, db_per_second, download_vod, live_status, pick_encoder, resolve_inputs, run
+from .media import FFMPEG, pick_encoder, resolve_inputs, run
 from .pipeline import App
 from .reframe import _YUNET_PATH
 from .server import start_server
-from .state import STATE, lamp, log, now_rel
-from .triggers import ChatTrigger, chat_live_loop, chat_ticker, chat_vod_times
+from .state import STATE, log
 from .youtube import TOKEN_FILE, yt_creds
-
-
-def is_url(s: str) -> bool:
-    return s.lower().startswith(("http://", "https://"))
-
-
-def start_workers(app: App, extractor: bool = True):
-    if extractor:
-        threading.Thread(target=app.extractor_loop, daemon=True, name="extractor").start()
-    return app.ensure_worker()
 
 
 def wait_until_quit(app: App):
@@ -41,95 +30,23 @@ def wait_until_quit(app: App):
 
 
 def cmd_live(args, cfg):
-    url, sim = args.url, args.simulate
-    if not sim:
-        status = live_status(url)
-        if status == "is_upcoming":
-            log("the stream has not started yet, waiting (checking every 30 s)")
-            while live_status(url) == "is_upcoming":
-                time.sleep(30)
-            status = live_status(url)
-        if status != "is_live":
-            log(f"this link is not live right now ({status}), so I will scan it like a past stream instead")
-            args.source, args.chat, args.top = url, None, args.top or 8
-            return cmd_vod(args, cfg)
     app = App(cfg, "live")
-    STATE.mode, STATE.source = "live", ("practice file " + url) if sim else url
-    app.source = LiveSource(cfg)
-    app.chat = ChatTrigger(cfg.triggers, lambda k, t, s, d: app.add_moment(k, t, s, d), now_rel())
-    shutil.rmtree(BUF_DIR, ignore_errors=True)
-    BUF_DIR.mkdir(parents=True, exist_ok=True)
     start_server(app)
-    worker = start_workers(app)
-    threading.Thread(target=chat_ticker, args=(app,), daemon=True).start()
-    if sim:
-        lamp("chat", "off", "no chat in practice mode")
-    else:
-        threading.Thread(target=chat_live_loop, args=(app, url), daemon=True).start()
-    rec = Recorder(app, url, sim)
-    rt = threading.Thread(target=rec.run, daemon=True)
-    rt.start()
-    log("watching the stream. Press Ctrl+C to stop.")
     try:
-        while rt.is_alive():
-            time.sleep(0.5)
+        app.run_live(args.url, simulate=args.simulate, top=args.top)
     except KeyboardInterrupt:
         log("stopping, finishing the clips that are already waiting...")
-    STATE.stop.set()
-    rt.join(15)
-    app.draining = True
-    worker.join()
+        app.stop_job()
     wait_until_quit(app)
 
 
 def cmd_vod(args, cfg):
-    src = args.source
-    path = download_vod(src) if is_url(src) else Path(src)
-    if not path.exists():
-        raise SystemExit(f"file not found: {path}")
-    chat_url = args.chat or (src if is_url(src) else None)
     app = App(cfg, "vod")
-    STATE.mode, STATE.source = "vod", src
-    app.source = FileSource(path)
-    dur = app.source.duration
     start_server(app)
-    log(f"scanning {dur / 60:.0f} minutes of video for moments")
-    lamp("recorder", "off", "reading a file")
-    t = 0.0
-    lamp("audio", "warn", "scanning")
-    for chunk in audio_chunks(path):
-        dbs = db_per_second(chunk)
-        app.audio.feed(t, dbs)
-        t += len(dbs)
-    lamp("audio", "ok", "scanned")
-    app.chat = ChatTrigger(cfg.triggers, lambda k, tt, s, d: app.add_moment(k, tt, s, d), 0.0)
-    if chat_url and cfg.triggers.chat_enabled:
-        try:
-            lamp("chat", "warn", "reading the chat replay")
-            log("reading the chat replay (this can take a few minutes for long streams)")
-            for tt, text in chat_vod_times(chat_url):
-                app.chat.msg(tt, text)
-            app.chat.close_through(dur)
-            lamp("chat", "ok", "chat replay scanned")
-        except ImportError:
-            lamp("chat", "warn", "chat-downloader not installed")
-        except Exception as e:
-            lamp("chat", "warn", "no chat replay")
-            log(f"no chat replay found: {str(e)[:120]}")
-    else:
-        lamp("chat", "off", "no chat link given")
-    with app.lock:
-        app.pending.sort(key=lambda p: -(p["strength"] + len(p["kinds"])))
-        top = args.top or 8
-        if len(app.pending) > top:
-            log(f"{len(app.pending)} moments found, keeping the strongest {top} (use --top to change)")
-            app.pending = app.pending[:top]
-        if not app.pending:
-            log("no moments found. Lower shout_over_db in config.toml and try again.")
-    worker = start_workers(app, extractor=False)
-    app.extractor_loop(until_idle=True)
-    STATE.stop.set()
-    worker.join()
+    try:
+        app.run_vod(args.source, top=args.top or 8, chat_url=args.chat)
+    except RuntimeError as e:
+        raise SystemExit(str(e))
     wait_until_quit(app)
 
 

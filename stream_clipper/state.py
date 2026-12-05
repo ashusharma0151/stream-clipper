@@ -20,11 +20,27 @@ class State:
         self.chat_hist = collections.deque(maxlen=400)
         self.marks = collections.deque(maxlen=300)
         self.stop = threading.Event()
+        self.t0 = time.time()
         self.rec_end = 0.0
         self.busy = ""
         self.mode = "idle"
         self.source = ""
         self.stop_recorder_done = False
+
+    def reset_run(self, mode: str, source: str):
+        with self.lock:
+            self.stop.clear()
+            self.t0 = time.time()
+            self.rec_end = 0.0
+            self.stop_recorder_done = False
+            self.busy = ""
+            self.mode = mode
+            self.source = source
+            self.hype.clear()
+            self.chat_hist.clear()
+            self.marks.clear()
+            for k in ("recorder", "audio", "chat"):
+                self.lamps[k] = ("off", "not started")
 
 
 STATE = State()
@@ -50,4 +66,4 @@ def lamp(name: str, state: str, text: str = ""):
 
 
 def now_rel() -> float:
-    return time.time() - T0
+    return time.time() - STATE.t0

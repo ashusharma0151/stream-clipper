@@ -189,10 +189,10 @@ def download_vod(url: str) -> Path:
     cmd = [*_ytdlp_cmd(), "--no-playlist", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
            "--merge-output-format", "mp4", "-o", str(VOD_DIR / "source.%(ext)s"), url]
     if subprocess.run(cmd).returncode != 0:
-        raise SystemExit("download failed (is the link public?)")
+        raise RuntimeError("download failed (is the link public?)")
     files = sorted(VOD_DIR.glob("source.*"))
     if not files:
-        raise SystemExit("download failed")
+        raise RuntimeError("download failed")
     return files[0]
 
 

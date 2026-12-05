@@ -77,7 +77,10 @@ def make_handler(app):
                          "chat": [[t, n] for t, n in list(STATE.chat_hist)[-120:]],
                          "marks": [[round(t, 1), k] for t, k in list(STATE.marks)[-100:]],
                          "bucket": cfg.triggers.chat_bucket_seconds, "over": cfg.triggers.shout_over_db},
-                "min_score": cfg.ai.min_score, "voice_default": cfg.voice.voice, "clips": clips,
+                "min_score": cfg.ai.min_score, "voice_default": cfg.voice.voice,
+                "job_running": app.is_job_running(),
+                "settings": {"game": cfg.stream.game, "layout": cfg.layout.style, "language": cfg.stream.language},
+                "clips": clips,
             }
 
         def serve_file(self, path):
@@ -135,6 +138,18 @@ def make_handler(app):
             try:
                 if path == "/api/clipnow":
                     app.clip_now()
+                    return self.send_json({"ok": True})
+                if path == "/api/job/start":
+                    app.start_job(
+                        str(body.get("source", "")),
+                        mode=str(body.get("mode", "vod")),
+                        top=int(body.get("top", 8)),
+                        game=body.get("game"),
+                        layout=body.get("layout"),
+                    )
+                    return self.send_json({"ok": True})
+                if path == "/api/job/stop":
+                    app.stop_job()
                     return self.send_json({"ok": True})
                 m = re.match(
                     r"^/api/clip/([0-9A-Za-z_-]+)/(status|rerender|delete|upload|draft|voice|voice_upload|voice_clear|hf_preview|hf_render)$",

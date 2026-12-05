@@ -39,6 +39,14 @@ aside h2{margin:0 0 6px;font-size:14px;font-weight:600;color:var(--railmute)}
 #log li{word-break:break-word}
 
 main{padding:26px 30px 60px;min-width:0}
+.jobbar{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:14px 16px;margin-bottom:16px}
+.jobbar h2{margin:0 0 10px;font-size:17px}
+.jobgrid{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center}
+.jobopts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+.jobbar input,.jobbar select{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 10px;color:var(--ink)}
+.jobbar input[type=number]{width:76px}
+.jobmsg{min-height:18px;font-size:13px;color:var(--mute);margin-top:6px}
+.jobmsg.bad{color:var(--bad)}
 .strip{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:14px 16px 10px}
 .strip header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px}
 .strip h2{margin:0;font-size:17px}
@@ -99,6 +107,7 @@ canvas{display:block;width:100%;height:170px}
   aside{position:static;height:auto}
   main{padding:18px 14px 50px}
   .sheet{grid-template-columns:1fr}
+  .jobgrid{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:no-preference){ .thumb .bar{transition:width .3s} }
 </style>
@@ -123,6 +132,34 @@ canvas{display:block;width:100%;height:170px}
   </aside>
 
   <main>
+    <section class="jobbar">
+      <h2>New Clip Job</h2>
+      <div class="jobgrid">
+        <input id="job-src" placeholder="Paste YouTube / Twitch link, or choose a video file...">
+        <button class="btn ghost" id="job-browse" type="button">Choose video...</button>
+        <div style="display:flex;gap:8px">
+          <button class="btn good" id="job-start" type="button">Start clipping</button>
+          <button class="btn danger" id="job-stop" type="button" disabled>Stop</button>
+        </div>
+      </div>
+      <div class="jobopts">
+        <select id="job-mode" aria-label="Mode">
+          <option value="vod">Past stream or video file</option>
+          <option value="live">Live stream</option>
+          <option value="simulate">Practice run on video file</option>
+        </select>
+        <input id="job-game" placeholder="Game name (e.g. GTA 6)" aria-label="Game name" style="width:160px">
+        <select id="job-layout" aria-label="Default layout">
+          <option value="auto">Auto (AI face detect)</option>
+          <option value="blur">Blurred background</option>
+          <option value="split">Game on top, face below</option>
+          <option value="crop">Centre crop</option>
+        </select>
+        <label style="font-size:13px;color:var(--mute)">Max clips <input id="job-top" type="number" min="1" max="30" value="8"></label>
+      </div>
+      <div class="jobmsg" id="job-msg"></div>
+    </section>
+
     <section class="strip">
       <header>
         <h2>Loudness and chat</h2>
@@ -213,7 +250,7 @@ canvas{display:block;width:100%;height:170px}
 
 <script>
 const $ = s => document.querySelector(s);
-let S = null, filter = 'all', openId = null, sig = '', openVideoKey = '';
+let S = null, filter = 'all', openId = null, sig = '', openVideoKey = '', jobInit = false;
 let mediaRec = null, recChunks = [], recTimer = null, recSec = 0, recStream = null;
 
 async function post(url, body) {
@@ -242,6 +279,14 @@ function render() {
   }).join('');
   $('#busy').textContent = (S.busy || 'Idle') + (S.queue ? `  (${S.queue} waiting)` : '');
   $('#log').innerHTML = S.log.slice().reverse().map(l => `<li>${esc(l)}</li>`).join('');
+  if (!jobInit && S.settings) {
+    jobInit = true;
+    $('#job-game').value = S.settings.game || '';
+    if (S.settings.layout) $('#job-layout').value = S.settings.layout;
+  }
+  const running = !!S.job_running;
+  $('#job-start').disabled = running;
+  $('#job-stop').disabled = !running;
   drawHype();
   renderGrid();
   syncOpenClip();
@@ -430,6 +475,44 @@ $('#b-vrec').onclick = async () => {
 };
 document.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { const i = $('#' + b.dataset.copy); try { await navigator.clipboard.writeText(i.value); } catch { i.select(); document.execCommand('copy'); } b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1200); });
 $('#clipnow').onclick = () => post('/api/clipnow').then(poll).catch(e => alert(e.message));
+$('#job-browse').onclick = async () => {
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.pick_video_file) {
+    const p = await window.pywebview.api.pick_video_file();
+    if (p) { $('#job-src').value = p; $('#job-msg').className = 'jobmsg'; $('#job-msg').textContent = ''; }
+  } else {
+    $('#job-msg').className = 'jobmsg';
+    $('#job-msg').textContent = 'File picker works in the StreamClipper desktop window — or paste the full file path here.';
+  }
+};
+$('#job-start').onclick = async () => {
+  const m = $('#job-msg'); m.className = 'jobmsg'; m.textContent = 'Starting job...';
+  try {
+    await post('/api/job/start', {
+      source: $('#job-src').value,
+      mode: $('#job-mode').value,
+      game: $('#job-game').value,
+      layout: $('#job-layout').value,
+      top: +$('#job-top').value || 8,
+    });
+    m.textContent = 'Running! Clips will appear below as they finish.';
+    await poll();
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+$('#job-stop').onclick = async () => {
+  const m = $('#job-msg'); m.className = 'jobmsg'; m.textContent = 'Stopping after finishing queued clips...';
+  try { await post('/api/job/stop'); await poll(); }
+  catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+$('#b-dl').onclick = async e => {
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.save_clip && openId) {
+    e.preventDefault();
+    try {
+      const name = $('#b-dl').getAttribute('download') || `${openId}.mp4`;
+      const dest = await window.pywebview.api.save_clip(openId, name);
+      if (dest) { $('#msg').className = ''; $('#msg').textContent = 'Saved to ' + dest; }
+    } catch (err) { $('#msg').className = 'bad'; $('#msg').textContent = err.message || err; }
+  }
+};
 $('#filters').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; filter = b.dataset.f; document.querySelectorAll('#filters button').forEach(x => x.setAttribute('aria-pressed', x === b)); sig = ''; renderGrid(); });
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
