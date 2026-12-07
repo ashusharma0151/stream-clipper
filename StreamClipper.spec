@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [("review.html", "."), ("models", "models")]
+datas = [("review.html", "."), ("sample_script.txt", "."), ("models", "models")]
 binaries = []
 hiddenimports = [
     "clipper",
@@ -15,8 +15,12 @@ hiddenimports = [
     "stream_clipper.media",
     "stream_clipper.pipeline",
     "stream_clipper.reframe",
+    "stream_clipper.script_parser",
     "stream_clipper.server",
     "stream_clipper.state",
+    "stream_clipper.studio_api",
+    "stream_clipper.studio_render",
+    "stream_clipper.subtitles_ass",
     "stream_clipper.triggers",
     "stream_clipper.voice",
     "stream_clipper.youtube",

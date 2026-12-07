@@ -7,13 +7,25 @@ import shutil
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from . import studio_api
 from .config import BASE, BUNDLE, CLIPS_DIR
 from .state import STATE, log, now_rel
 
-MIME = {".mp4": "video/mp4", ".jpg": "image/jpeg", ".json": "application/json"}
+MIME = {".mp4": "video/mp4", ".jpg": "image/jpeg", ".json": "application/json", ".srt": "text/plain; charset=utf-8"}
 ID_RX = re.compile(r"^[0-9A-Za-z_-]+$")
+
+
+_STUDIO_POST = {
+    "/api/studio/probe": studio_api.probe_source,
+    "/api/studio/parse": studio_api.parse_script_request,
+    "/api/studio/sample": studio_api.load_sample_script,
+    "/api/studio/validate": studio_api.validate_request,
+    "/api/studio/auto_adjust": studio_api.auto_adjust_request,
+    "/api/studio/ai_shorten": studio_api.ai_shorten_request,
+    "/api/studio/render": studio_api.render_studio_request,
+}
 
 
 def clip_summary(m):
@@ -44,7 +56,8 @@ def make_handler(app):
             self.wfile.write(body)
 
         def do_GET(self):
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path in ("/", "/index.html"):
                 rhtml = BASE / "review.html"
                 if not rhtml.exists():
@@ -58,7 +71,16 @@ def make_handler(app):
             elif path == "/api/state":
                 self.send_json(self.state())
             elif path.startswith("/clips/"):
-                self.serve_file(path)
+                self.serve_clip_file(path)
+            elif path.startswith("/studio/"):
+                parts = path.split("/")
+                if len(parts) != 4:
+                    return self.send_error(404)
+                f = studio_api.resolve_studio_file(parts[2], parts[3])
+                if not f:
+                    return self.send_error(404)
+                dl = parse_qs(parsed.query).get("dl") == ["1"]
+                self.stream_file(f, download_name=parts[3] if dl else None)
             else:
                 self.send_error(404)
 
@@ -79,17 +101,20 @@ def make_handler(app):
                          "bucket": cfg.triggers.chat_bucket_seconds, "over": cfg.triggers.shout_over_db},
                 "min_score": cfg.ai.min_score, "voice_default": cfg.voice.voice,
                 "job_running": app.is_job_running(),
-                "settings": {"game": cfg.stream.game, "layout": cfg.layout.style, "language": cfg.stream.language},
+                "settings": {"game": cfg.stream.game, "layout": cfg.layout.style, "language": cfg.stream.language, "handle": cfg.stream.handle},
                 "clips": clips,
             }
 
-        def serve_file(self, path):
+        def serve_clip_file(self, path):
             parts = path.split("/")
             if len(parts) != 4 or not ID_RX.match(parts[2]) or parts[3] not in ("clip.mp4", "thumb.jpg", "raw.mp4"):
                 return self.send_error(404)
             f = CLIPS_DIR / parts[2] / parts[3]
             if not f.exists():
                 return self.send_error(404)
+            self.stream_file(f)
+
+        def stream_file(self, f, download_name: str | None = None):
             size = f.stat().st_size
             start, end, code = 0, size - 1, 200
             rng = self.headers.get("Range")
@@ -108,9 +133,11 @@ def make_handler(app):
                 self.end_headers()
                 return
             self.send_response(code)
-            self.send_header("Content-Type", MIME.get(f.suffix, "application/octet-stream"))
+            self.send_header("Content-Type", MIME.get(f.suffix.lower(), "application/octet-stream"))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(end - start + 1))
+            if download_name:
+                self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
             if code == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.send_header("Cache-Control", "no-cache")
@@ -131,11 +158,21 @@ def make_handler(app):
         def do_POST(self):
             path = urlparse(self.path).path
             n = int(self.headers.get("Content-Length") or 0)
+            if path == "/api/studio/upload":
+                try:
+                    data = self.rfile.read(n)
+                    fname = unquote(self.headers.get("X-Filename") or "upload.bin")
+                    kind = (self.headers.get("X-Kind") or "video").strip().lower()
+                    return self.send_json(studio_api.save_uploaded_file(data, fname, kind))
+                except (ValueError, KeyError, RuntimeError) as e:
+                    return self.send_json({"error": str(e)}, 400)
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:
                 return self.send_json({"error": "bad request"}, 400)
             try:
+                if path in _STUDIO_POST:
+                    return self.send_json(_STUDIO_POST[path](body))
                 if path == "/api/clipnow":
                     app.clip_now()
                     return self.send_json({"ok": True})

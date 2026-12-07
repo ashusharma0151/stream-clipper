@@ -91,6 +91,27 @@ def main():
                 shutil.copy2(src, dest)
                 return str(dest)
 
+            def save_studio_file(self, run_id: str, filename: str) -> str:
+                if not window_holder:
+                    return ""
+                src = clipper.studio_api.resolve_studio_file(str(run_id), str(filename))
+                if not src:
+                    raise RuntimeError("Rendered file not found")
+                ext = src.suffix.lower() or ".mp4"
+                ft = ("SRT subtitles (*.srt)",) if ext == ".srt" else ("MP4 video (*.mp4)",)
+                res = window_holder[0].create_file_dialog(
+                    webview.FileDialog.SAVE,
+                    save_filename=filename,
+                    file_types=ft,
+                )
+                if not res:
+                    return ""
+                dest = Path(res[0] if isinstance(res, (list, tuple)) else res)
+                if dest.suffix.lower() != ext:
+                    dest = dest.with_suffix(ext)
+                shutil.copy2(src, dest)
+                return str(dest)
+
         api = DesktopApi()
         win = webview.create_window(
             "Stream Clipper",

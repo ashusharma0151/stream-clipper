@@ -102,6 +102,29 @@ canvas{display:block;width:100%;height:170px}
 #msg{min-height:22px;font-size:13.5px;margin-top:6px}
 #msg.bad{color:var(--bad)}
 
+.tabs{display:flex;gap:8px;margin-bottom:18px;border-bottom:1px solid var(--line);padding-bottom:12px;flex-wrap:wrap;align-items:center}
+.tabs button{background:transparent;border:1px solid var(--line);border-radius:3px;padding:9px 16px;font-weight:600;font-size:14.5px}
+.tabs button[aria-selected=true]{background:var(--signal);color:#fff;border-color:var(--signal)}
+.st-card{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:16px;margin-bottom:16px}
+.st-card h2{margin:0 0 10px;font-size:17px}
+.st-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}
+.st-metric{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 12px}
+.st-metric small{display:block;font-size:12px;color:var(--mute)}
+.st-metric b{font-size:16px}
+.st-grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.st-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.st-table{width:100%;border-collapse:collapse;margin:10px 0}
+.st-table th,.st-table td{border:1px solid var(--line);padding:6px;text-align:left;vertical-align:middle}
+.st-table th{font-size:12.5px;color:var(--mute);background:var(--fog)}
+.st-table input{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:6px 8px;width:100%}
+.st-warn{background:rgba(201,138,0,.12);border:1px solid var(--warn);color:var(--ink);border-radius:3px;padding:8px 12px;margin:6px 0;font-size:13.5px}
+.st-video{width:100%;max-height:420px;background:#000;border-radius:3px;object-fit:contain;margin-top:8px}
+.st-inline{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.st-field{display:grid;gap:4px;margin:8px 0}
+.st-field label{font-size:12.5px;color:var(--mute)}
+.st-field input:not([type=checkbox]):not([type=range]),.st-field select,.st-field textarea{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:7px 9px;width:100%;font-family:inherit;color:inherit}
+.st-field input[type=color]{height:36px;padding:2px;cursor:pointer}
+
 @media (max-width:860px){
   .app{grid-template-columns:1fr}
   aside{position:static;height:auto}
@@ -132,6 +155,12 @@ canvas{display:block;width:100%;height:170px}
   </aside>
 
   <main>
+    <nav class="tabs" id="main-tabs" role="tablist">
+      <button type="button" data-tab="clipper" aria-selected="true">Clipper (Stream Links &amp; Auto-Clips)</button>
+      <button type="button" data-tab="studio" aria-selected="false">Caption &amp; Voice-Over Studio</button>
+    </nav>
+
+    <div id="view-clipper">
     <section class="jobbar">
       <h2>New Clip Job</h2>
       <div class="jobgrid">
@@ -181,6 +210,145 @@ canvas{display:block;width:100%;height:170px}
       <span id="count"></span>
     </nav>
     <div id="grid"></div>
+    </div>
+
+    <div id="view-studio" hidden>
+      <section class="st-card">
+        <h2>1. Video Source</h2>
+        <div class="st-inline">
+          <input type="file" id="st-file" accept="video/*" style="max-width:280px">
+          <button type="button" class="btn ghost" id="st-browse">Choose local file...</button>
+          <select id="st-clip" aria-label="Load existing clip" style="max-width:280px;background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 10px">
+            <option value="">-- Or load an existing clip --</option>
+          </select>
+          <button type="button" class="btn ghost" id="st-loadclip">Load clip</button>
+        </div>
+        <div class="st-metrics" id="st-metrics" hidden>
+          <div class="st-metric"><small>Source</small><b id="st-m-name">-</b></div>
+          <div class="st-metric"><small>Resolution</small><b id="st-m-res">-</b></div>
+          <div class="st-metric"><small>Duration</small><b id="st-m-dur">-</b></div>
+          <div class="st-metric"><small>Frame Rate</small><b id="st-m-fps">-</b></div>
+          <div class="st-metric"><small>Original Audio</small><b id="st-m-aud">-</b></div>
+        </div>
+      </section>
+
+      <section class="st-card">
+        <div class="st-inline" style="justify-content:space-between;margin-bottom:8px">
+          <h2 style="margin:0">2. Paste Script &amp; Edit Timings</h2>
+          <div class="st-inline">
+            <button type="button" class="btn ghost" id="st-sample">Load sample script</button>
+            <button type="button" class="btn ghost" id="st-saveproj">Save project (.json)</button>
+            <label class="btn ghost" style="margin:0;cursor:pointer">Load project (.json)<input type="file" id="st-loadproj" accept=".json" hidden></label>
+          </div>
+        </div>
+        <div class="st-field">
+          <label>Supported formats: <code>0:00 - 0:11 | text</code>, <code>0:12-0:23 | text</code>, <code>00:24 - 00:36 text</code>, <code>0:38 | text</code></label>
+          <textarea id="st-script" rows="5">0:00 - 0:05 | Wait until you see what happens next!
+0:05.5 - 0:11 | Nobody expected that clutch move at the end.</textarea>
+        </div>
+        <div class="st-inline" style="margin:8px 0 12px">
+          <button type="button" class="btn" id="st-parse">Parse script into table</button>
+          <button type="button" class="btn ghost" id="st-addrow">+ Add line</button>
+          <button type="button" class="btn ghost" id="st-autoadj">Auto-adjust timings</button>
+          <button type="button" class="btn ghost" id="st-shorten">AI shorten to fit</button>
+        </div>
+        <table class="st-table">
+          <thead><tr><th style="width:40px">#</th><th style="width:110px">Start (s)</th><th style="width:110px">End (s)</th><th>Caption / Spoken Text</th><th style="width:70px"></th></tr></thead>
+          <tbody id="st-tbody"></tbody>
+        </table>
+        <div id="st-warns"></div>
+      </section>
+
+      <section class="st-card">
+        <h2>3. Style, Voice-Over, Watermark &amp; CTA</h2>
+        <div class="st-grid3">
+          <div>
+            <div class="st-field"><label>Font</label>
+              <select id="st-font"><option>Arial Black</option><option>Impact</option><option>Segoe UI</option><option>Arial</option><option>Verdana</option></select>
+            </div>
+            <div class="st-grid2" style="gap:8px">
+              <div class="st-field"><label>Font Size</label><input id="st-size" type="number" min="24" max="110" value="58"></div>
+              <div class="st-field"><label>Quality (CRF)</label><input id="st-crf" type="number" min="18" max="20" value="19"></div>
+            </div>
+            <div class="st-grid2" style="gap:8px">
+              <div class="st-field"><label>Text Color</label><input id="st-color" type="color" value="#FFFFFF"></div>
+              <div class="st-field"><label>Outline Color</label><input id="st-ocolor" type="color" value="#000000"></div>
+            </div>
+            <div class="st-grid2" style="gap:8px">
+              <div class="st-field"><label>Outline</label><input id="st-outline" type="number" min="0" max="12" step="0.5" value="4"></div>
+              <div class="st-field"><label>Shadow</label><input id="st-shadow" type="number" min="0" max="10" step="0.5" value="2"></div>
+            </div>
+            <div class="st-grid2" style="gap:8px">
+              <div class="st-field"><label>Position</label><select id="st-pos"><option value="bottom">Bottom</option><option value="middle">Middle</option><option value="top">Top</option></select></div>
+              <div class="st-field"><label>Animation</label><select id="st-anim"><option value="pop">Pop</option><option value="fade">Fade</option><option value="none">None</option></select></div>
+            </div>
+            <label class="st-inline" style="margin-top:6px"><input type="checkbox" id="st-bgbox"> Background box behind captions</label>
+          </div>
+
+          <div>
+            <label class="st-inline" style="margin:6px 0 10px;font-weight:600"><input type="checkbox" id="st-vo-en"> Generate speech from lines (AI voice-over)</label>
+            <div class="st-field"><label>TTS Engine</label>
+              <select id="st-vo-eng"><option value="edge-tts">edge-tts (Natural online Microsoft voices)</option><option value="offline">offline (Windows built-in voice)</option></select>
+            </div>
+            <div class="st-field"><label>Voice</label>
+              <select id="st-vo-name">
+                <option value="en-IN-PrabhatNeural">Prabhat (Indian English / Hinglish, Male)</option>
+                <option value="en-IN-NeerjaNeural">Neerja (Indian English / Hinglish, Female)</option>
+                <option value="hi-IN-MadhurNeural">Madhur (Hindi, Male)</option>
+                <option value="hi-IN-SwaraNeural">Swara (Hindi, Female)</option>
+                <option value="en-US-AndrewNeural">Andrew (US English, Male)</option>
+                <option value="en-US-AriaNeural">Aria (US English, Female)</option>
+              </select>
+            </div>
+            <div class="st-field"><label>Original video audio volume (<span id="st-ovol-lbl">0.35</span>, 0 = mute)</label>
+              <input id="st-ovol" type="range" min="0" max="1" step="0.05" value="0.35">
+            </div>
+          </div>
+
+          <div>
+            <div class="st-field"><label>Corner Text Watermark (blank = none)</label><input id="st-wm-txt" value="@yourhandle"></div>
+            <div class="st-field"><label>Watermark Corner</label>
+              <select id="st-wm-corner"><option value="top-right">top-right</option><option value="top-left">top-left</option><option value="bottom-right">bottom-right</option><option value="bottom-left">bottom-left</option></select>
+            </div>
+            <label class="st-inline" style="margin:6px 0"><input type="checkbox" id="st-wm-bg" checked> Opaque badge behind text watermark</label>
+            <div class="st-field"><label>Optional Image Watermark (PNG/JPG/WEBP)</label><input type="file" id="st-wm-img" accept="image/png,image/jpeg,image/webp"></div>
+            <div class="st-grid2" style="gap:8px">
+              <div class="st-field"><label>Image Width (%)</label><input id="st-wm-scale" type="number" min="5" max="50" value="18"></div>
+              <div class="st-field"><label>Image Opacity</label><input id="st-wm-op" type="number" min="0.1" max="1" step="0.05" value="0.95"></div>
+            </div>
+            <div class="st-grid2" style="gap:8px">
+              <div class="st-field"><label>End-screen CTA (blank = none)</label><input id="st-cta-txt" value="Like, Share &amp; Subscribe!"></div>
+              <div class="st-field"><label>CTA Duration (s)</label><input id="st-cta-sec" type="number" min="0" max="15" step="0.5" value="3.5"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="st-card">
+        <h2>4. Preview &amp; Export</h2>
+        <div class="st-inline">
+          <label class="st-inline">Preview start (s) <input id="st-pstart" type="number" min="0" step="0.5" value="0" style="width:85px;background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:7px"></label>
+          <label class="st-inline">Length (5-10s) <input id="st-plen" type="number" min="5" max="10" step="1" value="7" style="width:70px;background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:7px"></label>
+          <button type="button" class="btn ghost" id="st-prev-btn">Preview 5-10s</button>
+          <button type="button" class="btn good" id="st-exp-btn">Export Final MP4 + SRT</button>
+        </div>
+        <div class="jobmsg" id="st-msg" style="margin-top:8px"></div>
+        <div class="st-grid2" style="margin-top:12px">
+          <div id="st-prev-wrap" hidden>
+            <b>Preview Clip</b>
+            <video id="st-prev-vid" class="st-video" controls playsinline></video>
+          </div>
+          <div id="st-exp-wrap" hidden>
+            <b>Final Export</b>
+            <video id="st-exp-vid" class="st-video" controls playsinline></video>
+            <div class="row">
+              <a class="btn good" id="st-dl-mp4" download>Download MP4</a>
+              <a class="btn ghost" id="st-dl-srt" download>Download SRT</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 </div>
 
@@ -239,6 +407,7 @@ canvas{display:block;width:100%;height:170px}
         </div>
       </div>
       <div class="row" style="margin:10px 0">
+        <button class="btn" id="b-tostudio">Edit in Caption Studio</button>
         <button class="btn ghost" id="b-hfopen">Open in HyperFrames Studio</button>
         <button class="btn ghost" id="b-hfrender">Render via HyperFrames</button>
       </div>
@@ -283,6 +452,7 @@ function render() {
     jobInit = true;
     $('#job-game').value = S.settings.game || '';
     if (S.settings.layout) $('#job-layout').value = S.settings.layout;
+    if (S.settings.handle) $('#st-wm-txt').value = S.settings.handle;
   }
   const running = !!S.job_running;
   $('#job-start').disabled = running;
@@ -290,6 +460,7 @@ function render() {
   drawHype();
   renderGrid();
   syncOpenClip();
+  syncStudioClipList();
 }
 
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
@@ -520,6 +691,356 @@ document.addEventListener('keydown', e => {
   if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && S && S.live && !$('#clipnow').disabled) $('#clipnow').click();
 });
 window.addEventListener('resize', () => S && drawHype());
+
+// ---- Tabs & Unified Caption Studio
+let studioSource = null, studioMeta = null, studioWmId = '', studioRows = [
+  {start: 0.0, end: 5.0, text: 'Wait until you see what happens next!'},
+  {start: 5.5, end: 11.0, text: 'Nobody expected that clutch move at the end.'}
+], studioLastExport = null;
+
+function switchTab(tab) {
+  document.querySelectorAll('#main-tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+  $('#view-clipper').hidden = tab !== 'clipper';
+  $('#view-studio').hidden = tab !== 'studio';
+  if (tab === 'clipper' && S) drawHype();
+}
+$('#main-tabs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-tab]');
+  if (b) switchTab(b.dataset.tab);
+});
+
+function setStudioMsg(txt, isErr = false) {
+  const m = $('#st-msg');
+  m.className = isErr ? 'jobmsg bad' : 'jobmsg';
+  m.textContent = txt || '';
+}
+
+function renderStudioWarnings(warns) {
+  $('#st-warns').innerHTML = (warns || []).map(w => `<div class="st-warn">${esc(w)}</div>`).join('');
+}
+
+function renderStudioRows() {
+  $('#st-tbody').innerHTML = studioRows.map((r, i) => `
+    <tr>
+      <td>${i + 1}</td>
+      <td><input type="number" step="0.1" min="0" data-ri="${i}" data-rk="start" value="${Number(r.start || 0).toFixed(2)}"></td>
+      <td><input type="number" step="0.1" min="0" data-ri="${i}" data-rk="end" value="${Number(r.end || 0).toFixed(2)}"></td>
+      <td><input type="text" data-ri="${i}" data-rk="text" value="${esc(r.text || '')}"></td>
+      <td><button type="button" class="btn danger" style="padding:5px 10px" data-rdel="${i}">&times;</button></td>
+    </tr>`).join('');
+}
+
+async function refreshStudioWarnings() {
+  try {
+    const r = await post('/api/studio/validate', {rows: studioRows, video_duration: studioMeta ? studioMeta.duration : null});
+    renderStudioWarnings(r.warnings);
+  } catch {}
+}
+
+$('#st-tbody').addEventListener('change', e => {
+  const inp = e.target.closest('input[data-ri]');
+  if (!inp) return;
+  const idx = +inp.dataset.ri, k = inp.dataset.rk;
+  studioRows[idx][k] = k === 'text' ? inp.value : parseFloat(inp.value) || 0;
+  refreshStudioWarnings();
+});
+$('#st-tbody').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-rdel]');
+  if (!btn) return;
+  studioRows.splice(+btn.dataset.rdel, 1);
+  renderStudioRows();
+  refreshStudioWarnings();
+});
+$('#st-addrow').onclick = () => {
+  const lastEnd = studioRows.length ? Number(studioRows[studioRows.length - 1].end || 0) : 0;
+  studioRows.push({start: +(lastEnd + 0.2).toFixed(2), end: +(lastEnd + 3.2).toFixed(2), text: ''});
+  renderStudioRows();
+  refreshStudioWarnings();
+};
+
+function syncStudioClipList() {
+  if (!S) return;
+  const sel = $('#st-clip'), prev = sel.value;
+  const ready = S.clips.filter(c => c.status !== 'processing' && c.status !== 'error');
+  const sigClips = ready.map(c => c.id + c.title).join('|');
+  if (sel.dataset.sig === sigClips) return;
+  sel.dataset.sig = sigClips;
+  sel.innerHTML = '<option value="">-- Or load an existing clip --</option>' +
+    ready.map(c => `<option value="${esc(c.id)}">${esc(c.title || c.id)} (${c.duration || '?'}s)</option>`).join('');
+  if (prev) sel.value = prev;
+}
+
+function setStudioVideoMeta(srcObj, name, meta) {
+  studioSource = srcObj;
+  studioMeta = meta;
+  $('#st-metrics').hidden = false;
+  $('#st-m-name').textContent = name;
+  $('#st-m-res').textContent = `${meta.width}x${meta.height}`;
+  $('#st-m-dur').textContent = `${Number(meta.duration).toFixed(1)} s`;
+  $('#st-m-fps').textContent = `${meta.fps} fps`;
+  $('#st-m-aud').textContent = meta.has_audio ? 'Present' : 'Missing (silent)';
+  refreshStudioWarnings();
+}
+
+async function uploadStudioRaw(file, kind) {
+  const r = await fetch('/api/studio/upload', {
+    method: 'POST',
+    headers: {'X-Filename': encodeURIComponent(file.name), 'X-Kind': kind},
+    body: file,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Upload failed');
+  return j;
+}
+
+$('#st-file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  setStudioMsg('Uploading and inspecting video...');
+  try {
+    const r = await uploadStudioRaw(f, 'video');
+    setStudioVideoMeta({video_id: r.video_id}, r.name, r.meta);
+    setStudioMsg('Video loaded.');
+  } catch (err) { setStudioMsg(err.message, true); }
+};
+
+$('#st-browse').onclick = async () => {
+  if (!(window.pywebview && window.pywebview.api && window.pywebview.api.pick_video_file)) {
+    setStudioMsg('Use Choose File above in browser, or run StreamClipper.exe for the native picker.', true);
+    return;
+  }
+  const p = await window.pywebview.api.pick_video_file();
+  if (!p) return;
+  setStudioMsg('Inspecting local video...');
+  try {
+    const r = await post('/api/studio/probe', {path: p});
+    setStudioVideoMeta({path: p}, r.name, r.meta);
+    setStudioMsg('Video loaded.');
+  } catch (err) { setStudioMsg(err.message, true); }
+};
+
+async function loadClipIntoStudio(cid) {
+  if (!cid) return;
+  setStudioMsg('Loading clip into Studio...');
+  try {
+    const r = await post('/api/studio/probe', {clip_id: cid});
+    setStudioVideoMeta({clip_id: cid}, r.name, r.meta);
+    $('#st-clip').value = cid;
+    setStudioMsg('Clip loaded into Studio.');
+  } catch (err) { setStudioMsg(err.message, true); }
+}
+
+$('#st-loadclip').onclick = () => loadClipIntoStudio($('#st-clip').value);
+$('#b-tostudio').onclick = async () => {
+  const cid = openId;
+  closeClip();
+  switchTab('studio');
+  await loadClipIntoStudio(cid);
+};
+
+$('#st-wm-img').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) { studioWmId = ''; return; }
+  setStudioMsg('Uploading watermark image...');
+  try {
+    const r = await uploadStudioRaw(f, 'image');
+    studioWmId = r.image_id;
+    setStudioMsg(`Watermark image ready (${r.name}).`);
+  } catch (err) { setStudioMsg(err.message, true); }
+};
+
+$('#st-ovol').oninput = () => { $('#st-ovol-lbl').textContent = Number($('#st-ovol').value).toFixed(2); };
+
+$('#st-parse').onclick = async () => {
+  setStudioMsg('Parsing script...');
+  try {
+    const r = await post('/api/studio/parse', {script_text: $('#st-script').value, video_duration: studioMeta ? studioMeta.duration : null});
+    if (r.rows && r.rows.length) {
+      studioRows = r.rows;
+      renderStudioRows();
+    }
+    renderStudioWarnings([...(r.errors || []), ...(r.warnings || [])]);
+    setStudioMsg(r.errors && r.errors.length ? 'Parsed with some line errors (see warnings above).' : `Parsed ${r.rows.length} caption lines.`);
+  } catch (err) { setStudioMsg(err.message, true); }
+};
+
+$('#st-sample').onclick = async () => {
+  try {
+    const r = await post('/api/studio/sample', {video_duration: studioMeta ? studioMeta.duration : null});
+    $('#st-script').value = r.script_text || '';
+    studioRows = r.rows || [];
+    renderStudioRows();
+    renderStudioWarnings(r.warnings);
+    setStudioMsg('Loaded sample script.');
+  } catch (err) { setStudioMsg(err.message, true); }
+};
+
+$('#st-autoadj').onclick = async () => {
+  const b = $('#st-autoadj'); b.disabled = true; b.textContent = 'Adjusting...';
+  setStudioMsg('Measuring speech lengths and adjusting timestamps...');
+  try {
+    const r = await post('/api/studio/auto_adjust', {
+      rows: studioRows, voice_name: $('#st-vo-name').value, voice_engine: $('#st-vo-eng').value,
+      video_duration: studioMeta ? studioMeta.duration : null,
+    });
+    studioRows = r.rows;
+    renderStudioRows();
+    renderStudioWarnings(r.warnings);
+    setStudioMsg(r.changed ? `Adjusted ${r.changed} line(s) so speech fits naturally!` : 'All lines already fit inside their timestamps.');
+  } catch (err) { setStudioMsg(err.message, true); }
+  finally { b.disabled = false; b.textContent = 'Auto-adjust timings'; }
+};
+
+$('#st-shorten').onclick = async () => {
+  const b = $('#st-shorten'); b.disabled = true; b.textContent = 'Shortening...';
+  setStudioMsg('Shortening oversized lines with AI to fit locked timestamps...');
+  try {
+    const r = await post('/api/studio/ai_shorten', {
+      rows: studioRows, voice_name: $('#st-vo-name').value, voice_engine: $('#st-vo-eng').value,
+      video_duration: studioMeta ? studioMeta.duration : null,
+    });
+    studioRows = r.rows;
+    renderStudioRows();
+    renderStudioWarnings(r.warnings);
+    setStudioMsg(r.shortened ? `AI shortened ${r.shortened} line(s) to fit!` : 'All lines already fit inside their time slots.');
+  } catch (err) { setStudioMsg(err.message, true); }
+  finally { b.disabled = false; b.textContent = 'AI shorten to fit'; }
+};
+
+function studioStyleObj() {
+  return {
+    font: $('#st-font').value,
+    size: +$('#st-size').value || 58,
+    color: $('#st-color').value,
+    outline_color: $('#st-ocolor').value,
+    outline: +$('#st-outline').value || 0,
+    shadow: +$('#st-shadow').value || 0,
+    bg_box: $('#st-bgbox').checked,
+    position: $('#st-pos').value,
+    animation: $('#st-anim').value,
+    watermark_text: $('#st-wm-txt').value,
+    watermark_corner: $('#st-wm-corner').value,
+    watermark_bg: $('#st-wm-bg').checked,
+    cta_text: $('#st-cta-txt').value,
+    cta_seconds: +$('#st-cta-sec').value || 0,
+  };
+}
+
+$('#st-saveproj').onclick = () => {
+  const blob = new Blob([JSON.stringify({
+    script_text: $('#st-script').value,
+    rows: studioRows,
+    style: studioStyleObj(),
+    crf: +$('#st-crf').value || 19,
+    enable_voiceover: $('#st-vo-en').checked,
+    voice_engine: $('#st-vo-eng').value,
+    voice_name: $('#st-vo-name').value,
+    orig_volume: +$('#st-ovol').value,
+  }, null, 2)], {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'caption_project.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+$('#st-loadproj').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const p = JSON.parse(String(rd.result || '{}'));
+      if (p.script_text !== undefined) $('#st-script').value = p.script_text;
+      if (Array.isArray(p.rows)) { studioRows = p.rows; renderStudioRows(); }
+      const st = p.style || {};
+      if (st.font) $('#st-font').value = st.font;
+      if (st.size) $('#st-size').value = st.size;
+      if (st.color) $('#st-color').value = st.color;
+      if (st.outline_color) $('#st-ocolor').value = st.outline_color;
+      if (st.outline !== undefined) $('#st-outline').value = st.outline;
+      if (st.shadow !== undefined) $('#st-shadow').value = st.shadow;
+      if (st.bg_box !== undefined) $('#st-bgbox').checked = !!st.bg_box;
+      if (st.position) $('#st-pos').value = st.position;
+      if (st.animation) $('#st-anim').value = st.animation;
+      if (st.watermark_text !== undefined) $('#st-wm-txt').value = st.watermark_text;
+      if (st.watermark_corner) $('#st-wm-corner').value = st.watermark_corner;
+      if (st.watermark_bg !== undefined) $('#st-wm-bg').checked = !!st.watermark_bg;
+      if (st.cta_text !== undefined) $('#st-cta-txt').value = st.cta_text;
+      if (st.cta_seconds !== undefined) $('#st-cta-sec').value = st.cta_seconds;
+      if (p.crf) $('#st-crf').value = p.crf;
+      if (p.enable_voiceover !== undefined) $('#st-vo-en').checked = !!p.enable_voiceover;
+      if (p.voice_engine) $('#st-vo-eng').value = p.voice_engine;
+      if (p.voice_name) $('#st-vo-name').value = p.voice_name;
+      if (p.orig_volume !== undefined) { $('#st-ovol').value = p.orig_volume; $('#st-ovol-lbl').textContent = Number(p.orig_volume).toFixed(2); }
+      refreshStudioWarnings();
+      setStudioMsg('Project loaded.');
+    } catch (err) { setStudioMsg('Invalid project JSON: ' + err.message, true); }
+  };
+  rd.readAsText(f);
+};
+
+async function runStudioRender(preview) {
+  if (!studioSource) { setStudioMsg('Load or upload a video in Step 1 first.', true); return; }
+  const btn = preview ? $('#st-prev-btn') : $('#st-exp-btn');
+  const origTxt = btn.textContent;
+  btn.disabled = true; btn.textContent = preview ? 'Rendering preview...' : 'Exporting MP4 + SRT...';
+  setStudioMsg(preview ? 'Rendering 5-10s preview...' : 'Rendering full video (preserving original resolution & FPS)...');
+  try {
+    const r = await post('/api/studio/render', {
+      ...studioSource,
+      rows: studioRows,
+      style: studioStyleObj(),
+      crf: +$('#st-crf').value || 19,
+      enable_voiceover: $('#st-vo-en').checked,
+      voice_name: $('#st-vo-name').value,
+      voice_engine: $('#st-vo-eng').value,
+      orig_volume: +$('#st-ovol').value,
+      watermark_image_id: studioWmId,
+      watermark_opacity: +$('#st-wm-op').value || 0.95,
+      watermark_scale_pct: +$('#st-wm-scale').value || 18,
+      preview,
+      preview_start: +$('#st-pstart').value || 0,
+      preview_duration: +$('#st-plen').value || 7,
+    });
+    if (preview) {
+      $('#st-prev-wrap').hidden = false;
+      $('#st-prev-vid').src = r.video_url;
+      $('#st-prev-vid').load();
+      setStudioMsg('Preview ready!');
+    } else {
+      studioLastExport = r;
+      $('#st-exp-wrap').hidden = false;
+      $('#st-exp-vid').src = r.video_url;
+      $('#st-exp-vid').load();
+      $('#st-dl-mp4').href = r.download_url;
+      $('#st-dl-mp4').setAttribute('download', r.filename);
+      $('#st-dl-srt').href = r.srt_url;
+      $('#st-dl-srt').setAttribute('download', r.srt_filename);
+      setStudioMsg('Export complete!');
+    }
+  } catch (err) { setStudioMsg(err.message, true); }
+  finally { btn.disabled = false; btn.textContent = origTxt; }
+}
+
+$('#st-prev-btn').onclick = () => runStudioRender(true);
+$('#st-exp-btn').onclick = () => runStudioRender(false);
+
+function wireStudioDownload(el, getName, getUrl) {
+  el.onclick = async e => {
+    if (!(window.pywebview && window.pywebview.api && window.pywebview.api.save_studio_file)) return;
+    const url = getUrl();
+    if (!url) return;
+    e.preventDefault();
+    const parts = url.split('?')[0].split('/');
+    try {
+      const dest = await window.pywebview.api.save_studio_file(parts[2], getName());
+      if (dest) setStudioMsg('Saved to ' + dest);
+    } catch (err) { setStudioMsg(err.message || err, true); }
+  };
+}
+wireStudioDownload($('#st-dl-mp4'), () => studioLastExport.filename, () => studioLastExport && studioLastExport.video_url);
+wireStudioDownload($('#st-dl-srt'), () => studioLastExport.srt_filename, () => studioLastExport && studioLastExport.srt_url);
+
+renderStudioRows();
 poll(); setInterval(poll, 2000);
 </script>
 </body>
