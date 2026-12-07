@@ -15,7 +15,13 @@ import streamlit as st
 
 from stream_clipper.config import BASE, DATA, load_config
 from stream_clipper.script_parser import parse_script, validate_rows
-from stream_clipper.studio_render import detect_ffmpeg, probe_video, render_caption_video
+from stream_clipper.studio_render import (
+    ai_shorten_rows_to_fit,
+    auto_adjust_timings,
+    detect_ffmpeg,
+    probe_video,
+    render_caption_video,
+)
 from stream_clipper.subtitles_ass import build_srt
 
 st.set_page_config(page_title="Stream Clipper — Caption & Voice-Over Studio", layout="wide")
@@ -72,6 +78,11 @@ def _init_state():
             st.session_state[k] = v
 
 
+def _set_rows(new_rows: list[dict]):
+    st.session_state["rows"] = new_rows
+    st.session_state.pop("caption_table", None)
+
+
 def _save_upload(uploaded, prefix: str) -> Path:
     data = uploaded.getvalue()
     digest = hashlib.sha1(data[:65536] + str(len(data)).encode()).hexdigest()[:10]
@@ -100,7 +111,7 @@ def main():
             try:
                 loaded = json.loads(proj_up.getvalue().decode("utf-8"))
                 st.session_state["script_text"] = str(loaded.get("script_text") or "")
-                st.session_state["rows"] = list(loaded.get("rows") or [])
+                _set_rows(list(loaded.get("rows") or []))
                 if isinstance(loaded.get("style"), dict):
                     st.session_state["style"].update(loaded["style"])
                 for k in ("crf", "enable_voiceover", "voice_engine", "voice_name", "orig_volume"):
@@ -217,15 +228,16 @@ def main():
                 for err in errs:
                     st.error(err)
             if rows:
-                st.session_state["rows"] = rows
+                _set_rows(rows)
                 st.success(f"Parsed {len(rows)} caption lines.")
+                st.rerun()
         sample_file = BASE / "sample_script.txt"
         if sample_file.exists() and st.button("Load sample script", use_container_width=True):
             st.session_state["script_text"] = sample_file.read_text(encoding="utf-8")
             dur = video_meta["duration"] if video_meta else None
             rows, _ = parse_script(st.session_state["script_text"], video_duration=dur)
             if rows:
-                st.session_state["rows"] = rows
+                _set_rows(rows)
             st.rerun()
 
     df = pd.DataFrame(st.session_state["rows"] or [{"start": 0.0, "end": 3.0, "text": ""}])
@@ -242,6 +254,43 @@ def main():
     )
     current_rows = edited_df.dropna(how="all").to_dict("records")
     st.session_state["rows"] = current_rows
+
+    fit_c1, fit_c2, _ = st.columns([1, 1, 2])
+    if fit_c1.button("Auto-adjust timings", use_container_width=True, help="Keep your words and expand/shift timestamps so 1.0x voiceover fits cleanly."):
+        with st.spinner("Measuring voice durations and adjusting timestamps..."):
+            try:
+                work = STUDIO_DIR / f"fit_{int(time.time() * 1000)}"
+                new_rows, n_changed = auto_adjust_timings(
+                    current_rows, work,
+                    voice=st.session_state["voice_name"],
+                    engine=st.session_state["voice_engine"],
+                    video_duration=video_meta["duration"] if video_meta else None,
+                )
+                _set_rows(new_rows)
+                st.session_state["fit_notice"] = f"Adjusted timings on {n_changed} line(s) for natural 1.0x speech."
+                st.rerun()
+            except Exception as e:
+                st.error(f"Could not auto-adjust timings: {e}")
+    if fit_c2.button("AI shorten to fit", use_container_width=True, help="Keep your timestamps fixed and shorten long lines using Gemini or local qwen2.5:3b."):
+        with st.spinner("Checking voice lengths and shortening long lines with AI..."):
+            try:
+                work = STUDIO_DIR / f"shorten_{int(time.time() * 1000)}"
+                new_rows, n_short = ai_shorten_rows_to_fit(
+                    current_rows, work,
+                    voice=st.session_state["voice_name"],
+                    engine=st.session_state["voice_engine"],
+                )
+                _set_rows(new_rows)
+                st.session_state["fit_notice"] = (
+                    f"Shortened {n_short} line(s) to fit their time slots." if n_short
+                    else "All lines already fit inside their time slots!"
+                )
+                st.rerun()
+            except Exception as e:
+                st.error(f"Could not AI-shorten lines: {e}")
+
+    if st.session_state.get("fit_notice"):
+        st.success(st.session_state.pop("fit_notice"))
 
     warnings = validate_rows(current_rows, video_duration=video_meta["duration"] if video_meta else None)
     for w in warnings:

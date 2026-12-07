@@ -104,6 +104,141 @@ def _synth_line_tts(text: str, voice: str, engine: str, out_raw: Path):
     asyncio.run(edge_tts.Communicate(text, voice).save(str(out_raw)))
 
 
+def _synth_with_fallback(text: str, voice: str, engine: str, work_dir: Path, idx: int, fp: str) -> tuple[Path, float]:
+    """Synthesize a line using the chosen TTS engine (with offline fallback) and measure duration."""
+    ext = ".wav" if engine == "offline" else ".mp3"
+    raw_tts = work_dir / f"tts_raw_{idx}{ext}"
+    try:
+        _synth_line_tts(text, voice, engine, raw_tts)
+    except Exception as e:
+        if engine == "edge-tts":
+            raw_tts = work_dir / f"tts_raw_{idx}.wav"
+            try:
+                _synth_line_tts(text, voice, "offline", raw_tts)
+            except Exception:
+                raise RuntimeError(f"TTS failed on line {idx + 1} (check internet or try Offline TTS): {e}")
+        else:
+            raise RuntimeError(f"Offline TTS failed on line {idx + 1}: {e}")
+    return raw_tts, _probe_audio_duration(raw_tts, fp)
+
+
+def auto_adjust_timings(
+    rows: list[dict],
+    work_dir: Path,
+    voice: str = "en-IN-PrabhatNeural",
+    engine: str = "edge-tts",
+    video_duration: float | None = None,
+    gap: float = 0.15,
+) -> tuple[list[dict], int]:
+    """Measure each line's 1.0x TTS duration and expand/shift [start, end] slots so none rush or overlap."""
+    _, fp, err = detect_ffmpeg()
+    if err:
+        raise RuntimeError(err)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    updated: list[dict] = []
+    changed = 0
+    prev_end = 0.0
+
+    for idx, row in enumerate(rows):
+        text = str(row.get("text") or "").strip()
+        orig_s = max(0.0, float(row.get("start", 0.0)))
+        orig_e = max(orig_s + 0.3, float(row.get("end", orig_s + 2.0)))
+        start = round(max(orig_s, prev_end + (gap if idx > 0 else 0.0)), 2)
+
+        if text:
+            _, tts_dur = _synth_with_fallback(text, voice, engine, work_dir, idx, fp)
+            needed = max(0.5, tts_dur + 0.15)
+        else:
+            needed = orig_e - orig_s
+
+        slot = max(orig_e - orig_s, needed)
+        end = round(start + slot, 2)
+        if video_duration and video_duration > 0:
+            if start >= video_duration:
+                start = round(max(0.0, video_duration - 0.5), 2)
+            end = round(min(video_duration, max(start + 0.3, end)), 2)
+        if abs(start - orig_s) > 0.02 or abs(end - orig_e) > 0.02:
+            changed += 1
+        updated.append({"start": start, "end": end, "text": text})
+        prev_end = end
+
+    return updated, changed
+
+
+def _rewrite_shorter_line(text: str, target_words: int, cfg) -> str:
+    """Use Gemini or local Ollama (qwen2.5:3b) to tighten a line to <= target_words."""
+    import os
+    from .ai import ollama_chat_json, parse_ai_json
+    from .hinglish import has_devanagari, transliterate_to_hinglish
+
+    lang = getattr(cfg.stream, "language", "hinglish")
+    prompt = (
+        f"Shorten this video voiceover line to at most {target_words} words so it can be spoken naturally inside a tight time slot. "
+        f"Keep the exact meaning, punchy tone, and language/script ({lang}). Return JSON only: {{\"text\": \"shortened line\"}}\n\n"
+        f"Line: {text}"
+    )
+    if cfg.ai.enabled and os.environ.get("GEMINI_API_KEY"):
+        try:
+            from google import genai
+            from google.genai import types
+            client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+            r = client.models.generate_content(
+                model=cfg.ai.model, contents=[prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.3),
+            )
+            out = str(parse_ai_json(r.text).get("text") or "").strip()
+            if out:
+                return transliterate_to_hinglish(out) if lang.lower() == "hinglish" and has_devanagari(out) else out
+        except Exception:
+            pass
+
+    if cfg.ai.enabled and cfg.ai.local_enabled:
+        res = ollama_chat_json(cfg, prompt)
+        out = str(res.get("text") or "").strip()
+        if out:
+            return transliterate_to_hinglish(out) if lang.lower() == "hinglish" and has_devanagari(out) else out
+
+    raise RuntimeError("No AI model available (add GEMINI_API_KEY in .env or make sure Ollama is running).")
+
+
+def ai_shorten_rows_to_fit(
+    rows: list[dict],
+    work_dir: Path,
+    voice: str = "en-IN-PrabhatNeural",
+    engine: str = "edge-tts",
+) -> tuple[list[dict], int]:
+    """Keep timestamps fixed and shorten any line whose 1.0x TTS duration exceeds its slot."""
+    from .config import load_config, load_env
+
+    _, fp, err = detect_ffmpeg()
+    if err:
+        raise RuntimeError(err)
+    load_env()
+    cfg = load_config()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    updated: list[dict] = []
+    shortened = 0
+
+    for idx, row in enumerate(rows):
+        s = float(row.get("start", 0.0))
+        e = float(row.get("end", s + 2.0))
+        text = str(row.get("text") or "").strip()
+        slot_dur = max(0.3, e - s)
+        if not text:
+            updated.append({"start": s, "end": e, "text": text})
+            continue
+        _, tts_dur = _synth_with_fallback(text, voice, engine, work_dir, idx, fp)
+        if tts_dur > slot_dur + 0.05:
+            target_words = max(3, int(round(slot_dur * 2.2)))
+            new_text = _rewrite_shorter_line(text, target_words, cfg)
+            if new_text and new_text != text:
+                text = new_text
+                shortened += 1
+        updated.append({"start": s, "end": e, "text": text})
+
+    return updated, shortened
+
+
 def build_fitted_voiceover_track(
     rows: list[dict],
     work_dir: Path,
@@ -132,23 +267,8 @@ def build_fitted_voiceover_track(
         e_rel = min(slice_dur, re_ - clip_start)
         slot_dur = max(0.25, e_rel - s_rel)
 
-        ext = ".wav" if engine == "offline" else ".mp3"
-        raw_tts = work_dir / f"tts_raw_{idx}{ext}"
+        raw_tts, tts_dur = _synth_with_fallback(text, voice, engine, work_dir, idx, fp)
         fit_wav = work_dir / f"tts_fit_{idx}.wav"
-        try:
-            _synth_line_tts(text, voice, engine, raw_tts)
-        except Exception as e:
-            if engine == "edge-tts":
-                # Graceful offline fallback if user has no internet
-                raw_tts = work_dir / f"tts_raw_{idx}.wav"
-                try:
-                    _synth_line_tts(text, voice, "offline", raw_tts)
-                except Exception:
-                    raise RuntimeError(f"TTS failed on line {idx + 1} (check internet or try Offline TTS): {e}")
-            else:
-                raise RuntimeError(f"Offline TTS failed on line {idx + 1}: {e}")
-
-        tts_dur = _probe_audio_duration(raw_tts, fp)
         af_parts = ["aresample=44100", "aformat=channel_layouts=stereo"]
         if tts_dur > slot_dur and tts_dur > 0.1:
             speed = (tts_dur / slot_dur) * 1.03
