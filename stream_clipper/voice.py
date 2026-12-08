@@ -6,7 +6,8 @@ import base64
 import os
 from pathlib import Path
 
-from .ai import ollama_chat_json, parse_ai_json
+from .ai import ai_text_json, ollama_chat_json, parse_ai_json
+from .credentials import get_api_key
 from .hinglish import transliterate_to_hinglish
 from .media import FFMPEG, has_audio, probe_duration, run
 from .state import log
@@ -29,11 +30,13 @@ Write 1 or 2 punchy spoken sentences (12-28 words total) in {lang} reacting to t
 Do NOT repeat the transcript word-for-word, and do NOT include hashtags, emojis, or technical details like dB numbers — write only natural spoken words.
 Reply with JSON only: {{"text": "your commentary line here"}}"""
 
-    if cfg.ai.enabled and os.environ.get("GEMINI_API_KEY"):
+    provider = (getattr(cfg.ai, "provider", "gemini") or "gemini").strip().lower()
+    gem_key = get_api_key("gemini")
+    if cfg.ai.enabled and provider == "gemini" and gem_key:
         try:
             from google import genai
             from google.genai import types
-            client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+            client = genai.Client(api_key=gem_key)
             parts = [prompt]
             if raw and raw.exists() and has_audio(raw):
                 wav = raw.with_suffix(".draft.wav")
@@ -49,16 +52,15 @@ Reply with JSON only: {{"text": "your commentary line here"}}"""
             if txt:
                 return transliterate_to_hinglish(txt) if cfg.stream.language.lower() == "hinglish" else txt
         except Exception as e:
-            log(f"Gemini commentary draft failed, trying local model: {str(e)[:120]}")
+            log(f"Gemini commentary draft failed, trying fallback: {str(e)[:120]}")
 
-    if cfg.ai.enabled and cfg.ai.local_enabled:
-        try:
-            res = ollama_chat_json(cfg, prompt)
-            txt = str(res.get("text") or "").strip()
-            if txt:
-                return transliterate_to_hinglish(txt) if cfg.stream.language.lower() == "hinglish" else txt
-        except Exception as e:
-            log(f"local commentary draft failed: {str(e)[:120]}")
+    try:
+        res, _ = ai_text_json(cfg, prompt, temperature=0.7)
+        txt = str(res.get("text") or "").strip()
+        if txt:
+            return transliterate_to_hinglish(txt) if cfg.stream.language.lower() == "hinglish" else txt
+    except Exception as e:
+        log(f"commentary draft fallback failed: {str(e)[:120]}")
 
     if cfg.stream.language.lower() in ("hinglish", "hindi"):
         return f"Bhai {cfg.stream.game} mein ye scene dekho, bilkul out of control ho gaya!"

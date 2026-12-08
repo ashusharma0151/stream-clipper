@@ -72,28 +72,46 @@ def ass_time(sec: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def build_ass(cfg, words: list[dict], cs: float, ce: float, layout: str) -> str:
+def build_ass(cfg, words: list[dict], cs: float, ce: float, layout: str, options: dict | None = None) -> str:
+    opts = options or {}
     dur = max(0.1, ce - cs)
     hl = ass_color(cfg.captions.highlight)
     swears = {s.lower() for s in cfg.captions.swear_words}
-    st_name = (getattr(cfg.captions, "style", "streamer") or "streamer").lower()
+    st_name = (opts.get("caption_style") or getattr(cfg.captions, "style", "streamer") or "streamer").lower()
     st = CAPTION_STYLES.get(st_name, CAPTION_STYLES["streamer"])
-    al, mv = (5, 960) if layout == "split" else (2, 420)
+    is_longform = layout == "longform"
+    res_x, res_y = (1920, 1080) if is_longform else (1080, 1920)
+    fsize = int(round(st["size"] * 0.72)) if is_longform else st["size"]
+    if is_longform:
+        al, mv = 2, 95
+        handle_mv, tag_mv, hook_mv = 40, 48, 120
+    elif layout == "split":
+        al, mv = 5, 960
+        handle_mv, tag_mv, hook_mv = 330, 130, 230
+    else:
+        al, mv = 2, 420
+        handle_mv, tag_mv, hook_mv = 330, 130, 230
     ol_col = st.get("outline_col", "&H00000000&")
     lines = [
-        "[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 2", "",
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {res_x}", f"PlayResY: {res_y}", "WrapStyle: 2", "",
         "[V4+ Styles]",
         "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
-        f"Style: Cap,{st['font']},{st['size']},&H00FFFFFF,&H00FFFFFF,{ol_col},&H64000000,-1,0,0,0,100,100,0,0,{st['border_style']},{st['outline']},{st['shadow']},{al},70,70,{mv},1",
-        "Style: Handle,Arial,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,0,2,60,60,330,1",
-        "Style: Tag,Arial,52,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,-1,0,0,0,100,100,0,0,3,10,0,8,60,60,130,1",
+        f"Style: Cap,{st['font']},{fsize},&H00FFFFFF,&H00FFFFFF,{ol_col},&H64000000,-1,0,0,0,100,100,0,0,{st['border_style']},{st['outline']},{st['shadow']},{al},70,70,{mv},1",
+        f"Style: Handle,Arial,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,0,2,60,60,{handle_mv},1",
+        f"Style: Tag,Arial,52,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,-1,0,0,0,100,100,0,0,3,10,0,8,60,60,{tag_mv},1",
+        f"Style: HookCard,Arial,58,&H00101828,&H00101828,&H00FFFFFF,&HFAFFFFFF,-1,0,0,0,100,100,0,0,3,18,0,8,80,80,{hook_mv},1",
         "", "[Events]", "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
     ]
-    if cfg.stream.handle:
+    watermark_on = opts.get("watermark_enabled", True)
+    if watermark_on and cfg.stream.handle:
         lines.append(f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},Handle,,0,0,0,,{cfg.stream.handle}")
     if cfg.stream.game:
         lines.append(f"Dialogue: 0,{ass_time(0)},{ass_time(min(2.0, dur))},Tag,,0,0,0,,{{\\fad(150,300)}}{cfg.stream.game}")
-    if cfg.captions.enabled:
+    if opts.get("hook_title_card") and opts.get("hook_text"):
+        ht = str(opts["hook_text"]).replace("{", "(").replace("}", ")")
+        lines.append(f"Dialogue: 2,{ass_time(0)},{ass_time(min(2.6, dur))},HookCard,,0,0,0,,{{\\fad(120,260)}}{ht}")
+    cap_on = opts.get("captions_enabled", cfg.captions.enabled)
+    if cap_on:
         clean_words = merge_continuation_words([w for w in words if w["end"] > cs and w["start"] < ce])
         n = max(1, cfg.captions.words_per_group)
         pop = st.get("pop", 100)

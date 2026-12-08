@@ -6,197 +6,440 @@
 <title>Stream Clipper</title>
 <style>
 :root{
-  --fog:#E4E8ED; --panel:#F6F7F9; --ink:#0E1A2B; --mute:#5F6D80; --line:#C6CED8;
-  --signal:#2D5BFF; --mark:#FF5A1F; --ok:#1E9E62; --warn:#C98A00; --bad:#D23B3B; --rail:#0E1A2B; --railink:#E8EDF4; --railmute:#8695AA;
+  --bg:#0d0f14; --surface:#151922; --surface2:#1b212d; --surface3:#222a38;
+  --ink:#f2f5fa; --mute:#93a1b8; --line:#293244;
+  --accent:#ff6b2b; --accent2:#e5561a; --blue:#3b82f6; --ok:#22c55e; --warn:#eab308; --bad:#ef4444;
   --font:"Bahnschrift","Aptos","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
 }
-@media (prefers-color-scheme: dark){
-  :root{--fog:#0F141C; --panel:#171E29; --ink:#E8EDF4; --mute:#8796AB; --line:#2B3647; --signal:#7094FF; --mark:#FF7A45; --rail:#0A0E14;}
-}
 *{box-sizing:border-box}
-html,body{margin:0;height:100%}
-body{background:var(--fog);color:var(--ink);font:15px/1.45 var(--font);font-variant-numeric:tabular-nums}
-button,input,select{font:inherit;color:inherit}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 var(--font);font-variant-numeric:tabular-nums}
+button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
-:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none !important}
 
-.app{display:grid;grid-template-columns:290px 1fr;min-height:100%}
-aside{background:var(--rail);color:var(--railink);padding:26px 22px;display:flex;flex-direction:column;gap:22px;position:sticky;top:0;height:100vh;overflow:auto}
-aside h1{margin:0;font-size:26px;font-weight:700;letter-spacing:-.01em}
-aside .src{margin:4px 0 0;color:var(--railmute);font-size:13px;word-break:break-all}
-.lamps{list-style:none;margin:0;padding:0;display:grid;gap:10px}
-.lamps li{display:grid;grid-template-columns:12px 1fr;gap:3px 12px;align-items:center}
-.dot{width:10px;height:10px;border-radius:50%;background:#4B586B}
-.dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
-.lamps b{font-weight:600}
-.lamps small{grid-column:2;color:var(--railmute);font-size:12.5px;margin-top:-2px}
-.clipnow{background:var(--mark);color:#fff;border:0;border-radius:3px;padding:13px 14px;font-weight:700;font-size:16px;text-align:left}
+/* Top Broadcast Header */
+.topbar{
+  position:sticky;top:0;z-index:15;
+  background:rgba(13,15,20,.94);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line);
+  padding:10px 22px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;
+}
+.brand{display:flex;align-items:center;gap:10px;margin-right:6px}
+.brand-mark{
+  width:32px;height:32px;border-radius:8px;
+  background:linear-gradient(135deg,var(--accent),#ff944d);
+  display:grid;place-items:center;font-weight:800;color:#fff;font-size:14px;
+  box-shadow:0 4px 14px rgba(255,107,43,.28);
+}
+.brand h1{margin:0;font-size:16.5px;font-weight:700;letter-spacing:-.01em}
+.brand small{display:block;font-size:11px;color:var(--mute);margin-top:-2px}
+
+.topnav{display:flex;gap:4px;flex-wrap:wrap;flex:1}
+.topnav button{
+  background:transparent;border:1px solid transparent;border-radius:7px;
+  padding:7px 11px;color:var(--mute);font-weight:600;font-size:13px;
+  display:inline-flex;align-items:center;gap:6px;
+}
+.topnav button:hover{color:var(--ink);background:var(--surface)}
+.topnav button[aria-selected=true]{
+  color:#fff;background:var(--surface2);border-color:var(--line);
+  box-shadow:inset 0 -2px 0 var(--accent);
+}
+.nbadge{background:var(--surface3);color:var(--ink);font-size:11px;padding:1px 6px;border-radius:999px}
+
+.top-right{display:flex;align-items:center;gap:10px}
+.src-pill{
+  max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:12px;color:var(--mute);background:var(--surface);border:1px solid var(--line);
+  border-radius:999px;padding:5px 11px;
+}
+.clipnow{
+  background:var(--accent);color:#fff;border:0;border-radius:7px;
+  padding:7px 12px;font-weight:700;font-size:12.5px;white-space:nowrap;
+}
 .clipnow:disabled{opacity:.35;cursor:not-allowed}
-.clipnow small{display:block;font-weight:400;font-size:12.5px;opacity:.9;margin-top:2px}
-aside h2{margin:0 0 6px;font-size:14px;font-weight:600;color:var(--railmute)}
-#busy{min-height:20px}
-#log{margin:0;padding:0;list-style:none;font-size:12.5px;color:var(--railmute);display:grid;gap:5px}
-#log li{word-break:break-word}
 
-main{padding:26px 30px 60px;min-width:0}
-.jobbar{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:14px 16px;margin-bottom:16px}
-.jobbar h2{margin:0 0 10px;font-size:17px}
-.jobgrid{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center}
-.jobopts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
-.jobbar input,.jobbar select{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 10px;color:var(--ink)}
-.jobbar input[type=number]{width:76px}
-.jobmsg{min-height:18px;font-size:13px;color:var(--mute);margin-top:6px}
+.shell{max-width:1380px;margin:0 auto;padding:20px 22px 60px}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:16px}
+.card h3{margin:0 0 10px;font-size:15px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sub{color:var(--mute);font-size:12.5px}
+
+.btn{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8px 15px;font-weight:600;text-decoration:none;display:inline-flex;align-items:center;gap:6px;font-size:13.5px}
+.btn:hover{background:var(--accent2)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.blue{background:var(--blue)}
+.btn.blue:hover{filter:brightness(1.08)}
+.btn.ghost{background:var(--surface2);color:var(--ink);border:1px solid var(--line)}
+.btn.ghost:hover{border-color:#44536e}
+.btn.good{background:var(--ok);color:#06140c;font-weight:700}
+.btn.good:hover{filter:brightness(1.06)}
+.btn.danger{background:transparent;color:var(--bad);border:1px solid rgba(239,68,68,.45)}
+.btn.rec{background:var(--bad);color:#fff}
+.btn.sm{padding:5px 10px;font-size:12px;border-radius:6px}
+
+input[type=text],input[type=number],input[type=password],input:not([type]),select,textarea{
+  background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 11px;color:var(--ink)
+}
+textarea{resize:vertical}
+
+/* Producer Console (Dashboard) */
+.console-grid{display:grid;grid-template-columns:1.42fr 1fr;gap:18px;align-items:start}
+
+.dropzone{
+  margin-top:10px;padding:14px 16px;border:1.5px dashed #39465e;border-radius:10px;
+  background:rgba(255,255,255,.018);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  transition:border-color .15s,background .15s;
+}
+.dropzone.drag{border-color:var(--accent);background:rgba(255,107,43,.08)}
+.dropzone-txt{font-size:13px;color:var(--mute)}
+.dropzone-txt b{color:var(--ink);display:block;font-size:13.5px}
+.prog-wrap{margin-top:8px;background:var(--bg);border:1px solid var(--line);border-radius:999px;height:8px;overflow:hidden}
+.prog-bar{height:100%;width:0%;background:linear-gradient(90deg,var(--accent),#ff9f43);transition:width .15s}
+
+.seg-group{margin:12px 0}
+.seg-label{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);margin-bottom:6px;font-weight:700}
+.pill-row{display:flex;gap:6px;flex-wrap:wrap}
+.pill-btn{
+  background:var(--bg);border:1px solid var(--line);border-radius:8px;
+  padding:7px 11px;font-size:12.5px;color:var(--mute);text-align:left;
+}
+.pill-btn b{color:var(--ink);display:block;font-size:12.5px}
+.pill-btn small{font-size:11px;color:var(--mute)}
+.pill-btn[aria-pressed=true]{
+  background:rgba(255,107,43,.13);border-color:var(--accent);color:#fff;
+}
+
+.director-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.dir-card{background:var(--surface2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.dir-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dir-title{font-weight:700;font-size:13px;display:flex;align-items:center;gap:6px}
+.beta-pill{font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(59,130,246,.2);color:#93c5fd;border:1px solid rgba(59,130,246,.4)}
+.dir-desc{color:var(--mute);font-size:11.5px;margin:4px 0 0;line-height:1.38}
+
+.switch{position:relative;display:inline-block;width:36px;height:20px;flex-shrink:0}
+.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;inset:0;background:#2f3a4f;border-radius:999px;transition:.2s;cursor:pointer}
+.slider:before{content:"";position:absolute;height:14px;width:14px;left:3px;bottom:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked + .slider{background:var(--accent)}
+.switch input:checked + .slider:before{transform:translateX(16px)}
+
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;user-select:none}
+.chk input{accent-color:var(--accent);width:15px;height:15px;margin:0}
+
+.run-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.run-bar .spacer{flex:1}
+.jobmsg{min-height:18px;font-size:12.5px;color:var(--mute);margin-top:8px}
 .jobmsg.bad{color:var(--bad)}
-.strip{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:14px 16px 10px}
-.strip header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px}
-.strip h2{margin:0;font-size:17px}
-.legend{display:flex;gap:16px;color:var(--mute);font-size:13px;flex-wrap:wrap}
-.legend i{display:inline-block;width:14px;height:0;border-top:2px solid;vertical-align:middle;margin-right:6px}
-canvas{display:block;width:100%;height:170px}
 
-.filters{display:flex;gap:6px;margin:26px 0 14px;flex-wrap:wrap;align-items:center}
-.filters button{background:transparent;border:1px solid var(--line);border-radius:3px;padding:6px 13px}
-.filters button[aria-pressed=true]{background:var(--ink);color:var(--fog);border-color:var(--ink)}
+/* Telemetry & Lamps */
+.lamps-mini{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}
+.lamp-chip{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:6px 8px;display:flex;align-items:center;gap:7px;font-size:12px;min-width:0}
+.dot{width:8px;height:8px;border-radius:50%;background:#4b586b;flex-shrink:0}
+.dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
+.lamp-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.sys-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}
+.sys-box{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:7px 10px}
+.sys-box small{display:block;font-size:11px;color:var(--mute)}
+.sys-box b{font-size:13.5px}
+
+.act-log{margin:0;padding:8px 10px;list-style:none;background:var(--bg);border:1px solid var(--line);border-radius:8px;height:140px;overflow:auto;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:#9fb0c9;display:grid;gap:3px;align-content:start}
+
+.pv-list{display:grid;gap:7px;max-height:220px;overflow:auto;margin-top:8px}
+.pv-item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.pv-item small{color:var(--mute);display:block;font-size:11.5px}
+
+.ask-row{display:flex;gap:8px;align-items:center}
+.ask-row input{flex:1}
+.ask-ans{margin-top:8px;padding:9px 11px;background:var(--bg);border:1px solid var(--line);border-radius:8px;white-space:pre-wrap;font-size:12.5px}
+
+/* Clipper & Hype */
+.strip{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px 10px;margin-bottom:16px}
+.strip header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.strip h3{margin:0;font-size:15px}
+.legend{display:flex;gap:14px;color:var(--mute);font-size:12px;flex-wrap:wrap}
+.legend i{display:inline-block;width:14px;height:0;border-top:2px solid;vertical-align:middle;margin-right:6px}
+canvas{display:block;width:100%;height:155px}
+
+.filters{display:flex;gap:6px;margin:14px 0;flex-wrap:wrap;align-items:center}
+.filters button{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:6px 13px;font-size:13px}
+.filters button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:var(--accent)}
 .filters span{margin-left:auto;color:var(--mute);font-size:13px}
 
-#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:22px 16px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(172px,1fr));gap:20px 16px}
 .tile{all:unset;display:block;cursor:pointer}
-.tile:focus-visible{outline:2px solid var(--signal);outline-offset:4px}
-.thumb{position:relative;aspect-ratio:9/16;background:var(--line);overflow:hidden;border-radius:2px}
+.tile:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.thumb{position:relative;aspect-ratio:9/16;background:var(--surface2);overflow:hidden;border-radius:9px;border:1px solid var(--line)}
 .thumb img{width:100%;height:100%;object-fit:cover;display:block}
-.thumb .score{position:absolute;left:0;bottom:0;right:0;padding:36px 10px 6px;color:#fff;background:linear-gradient(transparent,rgba(5,10,20,.82));font-size:46px;font-weight:700;line-height:1;letter-spacing:-.03em}
-.thumb .score small{font-size:14px;font-weight:400;opacity:.8;margin-left:2px;letter-spacing:0}
-.thumb .bar{position:absolute;left:0;bottom:0;height:4px;background:var(--signal)}
+.thumb .score{position:absolute;left:0;bottom:0;right:0;padding:34px 10px 6px;color:#fff;background:linear-gradient(transparent,rgba(5,8,14,.9));font-size:40px;font-weight:700;line-height:1;letter-spacing:-.03em}
+.thumb .score small{font-size:13px;font-weight:400;opacity:.8;margin-left:2px;letter-spacing:0}
+.thumb .bar{position:absolute;left:0;bottom:0;height:4px;background:var(--accent)}
 .thumb .wait{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:12px;color:var(--mute);font-size:13px}
-.tile .t{margin:8px 0 2px;font-weight:600;font-size:14px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.tile .m{color:var(--mute);font-size:12.5px}
-.tile.rejected{opacity:.4}
-.tile .badge{position:absolute;top:8px;left:8px;background:var(--ok);color:#fff;font-size:12px;font-weight:600;padding:2px 7px;border-radius:2px}
+.tile .t{margin:8px 0 2px;font-weight:600;font-size:13.5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tile .m{color:var(--mute);font-size:12px}
+.tile.rejected{opacity:.42}
+.tile .badges{position:absolute;top:7px;left:7px;display:flex;gap:4px;flex-wrap:wrap}
+.tile .badge{background:var(--ok);color:#06140c;font-size:11px;font-weight:700;padding:2px 6px;border-radius:4px}
 .tile .err{color:var(--bad)}
-.empty{grid-column:1/-1;padding:46px 0;color:var(--mute);max-width:52ch}
-.empty b{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
+.tile.error .thumb{border-color:rgba(210,59,59,.55)}
+.tile-remake{margin-top:6px;width:100%}
+.failed-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 15px;margin:10px 0 14px;border-radius:10px;background:rgba(210,59,59,.11);border:1px solid rgba(210,59,59,.45)}
+.failed-banner b{display:block;font-size:14px}
+.failed-banner small{color:var(--mute);font-size:12.5px}
+.empty{grid-column:1/-1;padding:36px 0;color:var(--mute);max-width:56ch}
+.empty b{display:block;color:var(--ink);font-size:17px;margin-bottom:6px}
 
-#drawer{position:fixed;inset:0;display:none;background:rgba(6,10,18,.55);z-index:5}
+/* Drawer */
+#drawer{position:fixed;inset:0;display:none;background:rgba(4,6,10,.72);z-index:30}
 #drawer.open{display:block}
-.sheet{position:absolute;top:0;right:0;bottom:0;width:min(940px,100%);background:var(--panel);overflow:auto;padding:24px;display:grid;grid-template-columns:minmax(220px,340px) 1fr;gap:26px;align-content:start}
-.sheet video{width:100%;aspect-ratio:9/16;background:#000;border-radius:2px;max-height:78vh;object-fit:contain}
-.sheet h3{margin:0 0 4px;font-size:22px;line-height:1.2}
-.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
-.btn{background:var(--ink);color:var(--fog);border:0;border-radius:3px;padding:9px 15px;font-weight:600;text-decoration:none;display:inline-block}
-.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
-.btn.good{background:var(--ok);color:#fff}
-.btn.danger{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+.sheet{position:absolute;top:0;right:0;bottom:0;width:min(1020px,100%);background:var(--surface);border-left:1px solid var(--line);overflow:auto;padding:24px;display:grid;grid-template-columns:minmax(220px,330px) 1fr;gap:24px;align-content:start}
+.sheet video{width:100%;aspect-ratio:9/16;background:#000;border-radius:8px;max-height:78vh;object-fit:contain}
+.sheet h3{margin:0 0 4px;font-size:20px;line-height:1.25}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center}
 .field{display:grid;gap:4px;margin:10px 0}
-.field label{font-size:13px;color:var(--mute)}
-.field input,.field select,.field textarea{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 10px;width:100%;font-family:inherit;font-size:inherit;color:inherit}
-.field textarea{resize:vertical;min-height:68px}
-.voicebox{border:1px solid var(--line);border-radius:3px;padding:12px;margin:14px 0;background:rgba(127,127,127,.04)}
-.voicebox .vh{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:13px;color:var(--mute)}
-.voicebox .vtag{font-weight:600;color:var(--ink)}
-.btn.rec{background:var(--bad);color:#fff;border:0}
-.two{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.field label{font-size:12.5px;color:var(--mute)}
+.field input,.field select,.field textarea{width:100%}
+.subbox{border:1px solid var(--line);border-radius:9px;padding:12px;margin:12px 0;background:var(--bg)}
+.subbox .vh{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;font-size:13px;color:var(--mute)}
+.two{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px}
 .copybox{display:flex;gap:8px}
 .copybox input{flex:1}
-.reason{color:var(--mute);margin:6px 0 0}
+.reason{color:var(--mute);margin:4px 0 0;font-size:13px}
 .close{position:absolute;top:14px;right:16px;background:none;border:0;font-size:28px;line-height:1;color:var(--mute)}
-#msg{min-height:22px;font-size:13.5px;margin-top:6px}
+#msg{min-height:22px;font-size:13px;margin-top:8px}
 #msg.bad{color:var(--bad)}
+.broll-item{display:grid;grid-template-columns:56px 1fr 72px 72px auto;gap:8px;align-items:center;padding:6px;background:var(--surface);border:1px solid var(--line);border-radius:6px;margin-bottom:6px}
+.broll-item img{width:56px;height:56px;object-fit:contain;border-radius:4px;background:#000}
 
-.tabs{display:flex;gap:8px;margin-bottom:18px;border-bottom:1px solid var(--line);padding-bottom:12px;flex-wrap:wrap;align-items:center}
-.tabs button{background:transparent;border:1px solid var(--line);border-radius:3px;padding:9px 16px;font-weight:600;font-size:14.5px}
-.tabs button[aria-selected=true]{background:var(--signal);color:#fff;border-color:var(--signal)}
-.st-card{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:16px;margin-bottom:16px}
-.st-card h2{margin:0 0 10px;font-size:17px}
+/* Studio & Tables */
 .st-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}
-.st-metric{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 12px}
-.st-metric small{display:block;font-size:12px;color:var(--mute)}
-.st-metric b{font-size:16px}
-.st-grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
-.st-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.st-metric{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:8px 12px}
+.st-metric small{display:block;font-size:11.5px;color:var(--mute)}
+.st-metric b{font-size:15px}
+.st-grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.st-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
 .st-table{width:100%;border-collapse:collapse;margin:10px 0}
 .st-table th,.st-table td{border:1px solid var(--line);padding:6px;text-align:left;vertical-align:middle}
-.st-table th{font-size:12.5px;color:var(--mute);background:var(--fog)}
-.st-table input{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:6px 8px;width:100%}
-.st-warn{background:rgba(201,138,0,.12);border:1px solid var(--warn);color:var(--ink);border-radius:3px;padding:8px 12px;margin:6px 0;font-size:13.5px}
-.st-video{width:100%;max-height:420px;background:#000;border-radius:3px;object-fit:contain;margin-top:8px}
+.st-table th{font-size:12px;color:var(--mute);background:var(--bg)}
+.st-table input{width:100%}
+.st-warn{background:rgba(234,179,8,.14);border:1px solid var(--warn);color:var(--ink);border-radius:7px;padding:8px 12px;margin:6px 0;font-size:13px}
+.st-video{width:100%;max-height:420px;background:#000;border-radius:7px;object-fit:contain;margin-top:8px}
 .st-inline{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .st-field{display:grid;gap:4px;margin:8px 0}
-.st-field label{font-size:12.5px;color:var(--mute)}
-.st-field input:not([type=checkbox]):not([type=range]),.st-field select,.st-field textarea{background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:7px 9px;width:100%;font-family:inherit;color:inherit}
+.st-field label{font-size:12px;color:var(--mute)}
 .st-field input[type=color]{height:36px;padding:2px;cursor:pointer}
 
-@media (max-width:860px){
-  .app{grid-template-columns:1fr}
-  aside{position:static;height:auto}
-  main{padding:18px 14px 50px}
-  .sheet{grid-template-columns:1fr}
-  .jobgrid{grid-template-columns:1fr}
+@media (max-width:980px){
+  .console-grid,.director-grid,.sheet{grid-template-columns:1fr}
+  .lamps-mini{grid-template-columns:repeat(2,1fr)}
 }
 @media (prefers-reduced-motion:no-preference){ .thumb .bar{transition:width .3s} }
 </style>
 </head>
 <body>
-<div class="app">
-  <aside>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">SC</div>
     <div>
       <h1>Stream Clipper</h1>
-      <p class="src" id="src">Starting...</p>
+      <small>Broadcast &amp; AI Clip Desk</small>
     </div>
-    <ul class="lamps" id="lamps"></ul>
-    <button class="clipnow" id="clipnow" disabled>Clip the last <span id="cn">50</span> seconds<small>or press C</small></button>
-    <div>
-      <h2>Working on</h2>
-      <div id="busy">Idle</div>
-    </div>
-    <div>
-      <h2>Activity</h2>
-      <ul id="log"></ul>
-    </div>
-  </aside>
+  </div>
 
-  <main>
-    <nav class="tabs" id="main-tabs" role="tablist">
-      <button type="button" data-tab="clipper" aria-selected="true">Clipper (Stream Links &amp; Auto-Clips)</button>
-      <button type="button" data-tab="studio" aria-selected="false">Caption &amp; Voice-Over Studio</button>
-    </nav>
+  <nav class="topnav" id="main-nav" role="tablist">
+    <button type="button" data-tab="dashboard" aria-selected="true">Producer Desk</button>
+    <button type="button" data-tab="clipper" aria-selected="false">Clip Editor <span class="nbadge" id="nav-c-cnt">0</span><span class="nbadge" id="nav-f-cnt" style="background:var(--bad);color:#fff" hidden>0</span></button>
+    <button type="button" data-tab="studio" aria-selected="false">Caption Studio</button>
+    <button type="button" data-tab="queue" aria-selected="false">Queue <span class="nbadge" id="nav-q-cnt">0</span></button>
+    <button type="button" data-tab="watched" aria-selected="false">Channels</button>
+    <button type="button" data-tab="creators" aria-selected="false">Creators</button>
+    <button type="button" data-tab="models" aria-selected="false">Models</button>
+    <button type="button" data-tab="settings" aria-selected="false">Settings</button>
+  </nav>
 
-    <div id="view-clipper">
-    <section class="jobbar">
-      <h2>New Clip Job</h2>
-      <div class="jobgrid">
-        <input id="job-src" placeholder="Paste YouTube / Twitch link, or choose a video file...">
-        <button class="btn ghost" id="job-browse" type="button">Choose video...</button>
-        <div style="display:flex;gap:8px">
-          <button class="btn good" id="job-start" type="button">Start clipping</button>
-          <button class="btn danger" id="job-stop" type="button" disabled>Stop</button>
+  <div class="top-right">
+    <div class="src-pill" id="bg-pill" hidden>Tray</div>
+    <div class="src-pill" id="src">Starting...</div>
+    <button class="clipnow" id="clipnow" disabled>Clip last <span id="cn">50</span>s (C)</button>
+  </div>
+</header>
+
+<div class="shell">
+  <!-- ================= PRODUCER DESK (DASHBOARD) ================= -->
+  <section id="view-dashboard">
+    <div class="console-grid">
+      <div>
+        <div class="card">
+          <h3>Source &amp; Local Video Upload <span class="sub" id="busy">Idle</span></h3>
+          <div class="st-inline">
+            <input id="job-src" placeholder="Paste YouTube / Twitch / Kick link, or local video path..." style="flex:1;min-width:240px">
+            <select id="job-mode" aria-label="Mode">
+              <option value="vod">Video / Past stream</option>
+              <option value="live">Live stream</option>
+              <option value="simulate">Practice run (file)</option>
+            </select>
+          </div>
+
+          <div class="dropzone" id="job-dropzone">
+            <div class="dropzone-txt">
+              <b>Use a video already downloaded on your laptop</b>
+              Drag &amp; drop an MP4/MKV/MOV/WEBM file here, pick it natively, or upload it directly.
+            </div>
+            <div class="st-inline">
+              <button class="btn ghost sm" id="job-browse" type="button">Pick from laptop...</button>
+              <button class="btn blue sm" id="job-upload-btn" type="button">Upload video file</button>
+              <input type="file" id="job-file" accept="video/*,.mp4,.mkv,.mov,.webm,.ts,.flv,.avi,.m4v" hidden>
+            </div>
+          </div>
+          <div class="prog-wrap" id="job-prog-wrap" hidden><div class="prog-bar" id="job-prog-bar"></div></div>
+
+          <div class="st-inline" style="margin-top:12px">
+            <input id="job-game" placeholder="Topic / Game (e.g. GTA 6)" aria-label="Game or topic" style="width:165px">
+            <select id="job-layout" aria-label="Layout">
+              <option value="auto">Layout: Auto (AI reframe)</option>
+              <option value="blur">Layout: Blurred background</option>
+              <option value="split">Layout: Split-screen</option>
+              <option value="crop">Layout: Centre crop</option>
+              <option value="podcast">Layout: Podcast multi-cam</option>
+              <option value="webinar">Layout: Webinar / screen</option>
+              <option value="longform">Layout: Longform (16:9)</option>
+              <option value="vertical">Layout: Vertical Live (9:16)</option>
+            </select>
+            <select id="job-creator" aria-label="Creator profile" style="min-width:155px">
+              <option value="">Creator preset (default)</option>
+            </select>
+            <label class="chk">Max clips <input id="job-top" type="number" min="1" max="30" value="8" style="width:62px"></label>
+          </div>
+
+          <div class="seg-group">
+            <div class="seg-label">What kind of video is this?</div>
+            <div class="pill-row" id="vtype-cards">
+              <button type="button" class="pill-btn" data-vtype="auto" aria-pressed="true"><b>Auto-detect</b><small>Decide per clip</small></button>
+              <button type="button" class="pill-btn" data-vtype="talking_head" aria-pressed="false"><b>Talking head</b><small>Solo camera</small></button>
+              <button type="button" class="pill-btn" data-vtype="podcast" aria-pressed="false"><b>Podcast</b><small>Multi-cam</small></button>
+              <button type="button" class="pill-btn" data-vtype="webinar" aria-pressed="false"><b>Webinar</b><small>Slides + face</small></button>
+              <button type="button" class="pill-btn" data-vtype="product_demo" aria-pressed="false"><b>Product demo</b><small>Walkthrough</small></button>
+              <button type="button" class="pill-btn" data-vtype="gaming" aria-pressed="false"><b>Gaming</b><small>Split-screen</small></button>
+              <button type="button" class="pill-btn" data-vtype="sports" aria-pressed="false"><b>Sports</b><small>Match action</small></button>
+            </div>
+          </div>
+
+          <div class="seg-group">
+            <div class="seg-label">Output Format &amp; Preferred Clip Length</div>
+            <div class="pill-row" id="clen-cards">
+              <button type="button" class="pill-btn" data-clen="auto" aria-pressed="true"><b>Auto</b><small>AI decides</small></button>
+              <button type="button" class="pill-btn" data-clen="short" aria-pressed="false"><b>Short</b><small>15-30s</small></button>
+              <button type="button" class="pill-btn" data-clen="medium" aria-pressed="false"><b>Medium</b><small>30-60s</small></button>
+              <button type="button" class="pill-btn" data-clen="long" aria-pressed="false"><b>60s+ / Long</b><small>60-90s</small></button>
+            </div>
+            <div class="st-inline" style="margin-top:10px">
+              <label class="chk"><input type="checkbox" id="opt-captions" checked> Captions</label>
+              <select id="opt-capstyle" aria-label="Caption style" style="padding:5px 9px;font-size:12.5px">
+                <option value="streamer">Style: Streamer</option>
+                <option value="hormozi">Style: Hormozi</option>
+                <option value="beast">Style: Beast</option>
+                <option value="neon">Style: Neon</option>
+                <option value="clean">Style: Clean</option>
+              </select>
+              <label class="chk"><input type="checkbox" id="opt-longform"> Longform (16:9)</label>
+              <label class="chk"><input type="checkbox" id="opt-vertical"> Vertical Live (9:16)</label>
+              <label class="chk"><input type="checkbox" id="opt-watermark" checked> Watermark</label>
+            </div>
+          </div>
+
+          <div class="director-grid">
+            <div class="dir-card">
+              <div class="dir-head">
+                <div class="dir-title">Join separate moments <span class="beta-pill">beta</span></div>
+                <label class="switch"><input type="checkbox" id="opt-join"><span class="slider"></span></label>
+              </div>
+              <p class="dir-desc">Pairs setup + payoff or Q&amp;A across gaps, runs an extra AI continuity review, and lets you undo in the editor.</p>
+            </div>
+
+            <div class="dir-card">
+              <div class="dir-head">
+                <div class="dir-title">Open on the hook</div>
+                <label class="switch"><input type="checkbox" id="opt-hook"><span class="slider"></span></label>
+              </div>
+              <p class="dir-desc">Trims intro throat-clearing so each clip starts right on its hook line (hook title cards optional per clip).</p>
+            </div>
+
+            <div class="dir-card">
+              <div class="dir-head">
+                <div class="dir-title">AI B-roll images</div>
+                <label class="switch"><input type="checkbox" id="opt-broll"><span class="slider"></span></label>
+              </div>
+              <p class="dir-desc">Pops matching images over mentioned people, characters, or places. Every insert is editable per clip.</p>
+            </div>
+
+            <div class="dir-card">
+              <div class="dir-title">AI instructions <small style="color:var(--mute);font-weight:400">(optional)</small></div>
+              <textarea id="opt-instructions" rows="2" style="width:100%;margin-top:6px;font-size:12.5px" placeholder='e.g. "Focus on pricing strategy" or "Funniest host exchanges"'></textarea>
+            </div>
+          </div>
+
+          <div class="run-bar">
+            <button class="btn ghost" id="job-queue-btn" type="button">+ Add to Queue</button>
+            <span class="spacer"></span>
+            <button class="btn danger" id="job-stop" type="button" disabled>Stop</button>
+            <button class="btn" id="job-start" type="button">Start Clipping</button>
+          </div>
+          <div class="jobmsg" id="job-msg"></div>
         </div>
       </div>
-      <div class="jobopts">
-        <select id="job-mode" aria-label="Mode">
-          <option value="vod">Past stream or video file</option>
-          <option value="live">Live stream</option>
-          <option value="simulate">Practice run on video file</option>
-        </select>
-        <input id="job-game" placeholder="Game name (e.g. GTA 6)" aria-label="Game name" style="width:160px">
-        <select id="job-layout" aria-label="Default layout">
-          <option value="auto">Auto (AI face detect)</option>
-          <option value="blur">Blurred background</option>
-          <option value="split">Game on top, face below</option>
-          <option value="crop">Centre crop</option>
-        </select>
-        <label style="font-size:13px;color:var(--mute)">Max clips <input id="job-top" type="number" min="1" max="30" value="8"></label>
-      </div>
-      <div class="jobmsg" id="job-msg"></div>
-    </section>
 
+      <div>
+        <div class="card">
+          <h3>Pipeline &amp; Hardware</h3>
+          <div class="lamps-mini" id="lamps"></div>
+          <div class="sys-grid">
+            <div class="sys-box"><small>CPU</small><b id="sys-cpu">-</b></div>
+            <div class="sys-box"><small>RAM</small><b id="sys-ram">-</b></div>
+            <div class="sys-box"><small>GPU</small><b id="sys-gpu">-</b></div>
+            <div class="sys-box"><small>Storage</small><b id="sys-disk">-</b></div>
+          </div>
+          <ul class="act-log" id="log"></ul>
+        </div>
+
+        <div class="card">
+          <h3>Ask Stream Clipper</h3>
+          <div class="ask-row">
+            <input id="ask-input" placeholder="Ask about scores, transcripts, or clips...">
+            <button class="btn blue sm" id="ask-btn" type="button">Ask</button>
+          </div>
+          <div class="ask-ans" id="ask-answer" hidden></div>
+        </div>
+
+        <div class="card">
+          <h3>Processed Videos</h3>
+          <div class="st-inline">
+            <input id="pv-search" placeholder="Search title or channel" style="flex:1;padding:6px 9px;font-size:12.5px">
+            <select id="pv-sort" aria-label="Sort processed videos" style="padding:6px 9px;font-size:12.5px">
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="clips">Most clips</option>
+              <option value="title">Title A-Z</option>
+            </select>
+          </div>
+          <div class="pv-list" id="pv-list"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= CLIP EDITOR ================= -->
+  <section id="view-clipper" hidden>
     <section class="strip">
       <header>
-        <h2>Loudness and chat</h2>
+        <h3>Loudness and chat</h3>
         <div class="legend">
           <span><i style="border-color:var(--ink)"></i>stream volume</span>
           <span><i style="border-color:var(--mute);border-top-style:dashed"></i>normal level</span>
-          <span><i style="border-color:var(--signal);border-top-style:dashed"></i>clip line</span>
-          <span><i style="border-color:var(--mark);border-top-width:4px"></i>moment found</span>
+          <span><i style="border-color:var(--blue);border-top-style:dashed"></i>clip line</span>
+          <span><i style="border-color:var(--accent);border-top-width:4px"></i>moment found</span>
         </div>
       </header>
       <canvas id="hype" aria-label="Stream volume, chat activity and the moments found"></canvas>
@@ -207,151 +450,321 @@ canvas{display:block;width:100%;height:170px}
       <button data-f="best" aria-pressed="false">Best</button>
       <button data-f="approved" aria-pressed="false">Approved</button>
       <button data-f="rejected" aria-pressed="false">Rejected</button>
+      <button data-f="joined" aria-pressed="false">Joined</button>
+      <button data-f="failed" aria-pressed="false" id="f-failed-btn">Failed <span id="f-failed-cnt" style="opacity:.85"></span></button>
       <span id="count"></span>
     </nav>
+    <div id="failed-banner" class="failed-banner" hidden>
+      <div>
+        <b id="failed-banner-title">Interrupted or failed clips</b>
+        <small id="failed-banner-sub">You can remake these clips from their saved footage.</small>
+      </div>
+      <div class="st-inline">
+        <button class="btn" id="b-remake-all" type="button">Remake all failed</button>
+      </div>
+    </div>
     <div id="grid"></div>
-    </div>
+  </section>
 
-    <div id="view-studio" hidden>
-      <section class="st-card">
-        <h2>1. Video Source</h2>
+  <!-- ================= CAPTION STUDIO ================= -->
+  <section id="view-studio" hidden>
+    <section class="card">
+      <h3>1. Video Source</h3>
+      <div class="st-inline">
+        <input type="file" id="st-file" accept="video/*" style="max-width:280px">
+        <button type="button" class="btn ghost" id="st-browse">Choose local file...</button>
+        <select id="st-clip" aria-label="Load existing clip" style="max-width:280px">
+          <option value="">-- Or load an existing clip --</option>
+        </select>
+        <button type="button" class="btn ghost" id="st-loadclip">Load clip</button>
+      </div>
+      <div class="st-metrics" id="st-metrics" hidden>
+        <div class="st-metric"><small>Source</small><b id="st-m-name">-</b></div>
+        <div class="st-metric"><small>Resolution</small><b id="st-m-res">-</b></div>
+        <div class="st-metric"><small>Duration</small><b id="st-m-dur">-</b></div>
+        <div class="st-metric"><small>Frame Rate</small><b id="st-m-fps">-</b></div>
+        <div class="st-metric"><small>Original Audio</small><b id="st-m-aud">-</b></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="st-inline" style="justify-content:space-between;margin-bottom:8px">
+        <h3 style="margin:0">2. Paste Script &amp; Edit Timings</h3>
         <div class="st-inline">
-          <input type="file" id="st-file" accept="video/*" style="max-width:280px">
-          <button type="button" class="btn ghost" id="st-browse">Choose local file...</button>
-          <select id="st-clip" aria-label="Load existing clip" style="max-width:280px;background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 10px">
-            <option value="">-- Or load an existing clip --</option>
-          </select>
-          <button type="button" class="btn ghost" id="st-loadclip">Load clip</button>
+          <button type="button" class="btn ghost sm" id="st-sample">Load sample script</button>
+          <button type="button" class="btn ghost sm" id="st-saveproj">Save project (.json)</button>
+          <label class="btn ghost sm" style="margin:0;cursor:pointer">Load project (.json)<input type="file" id="st-loadproj" accept=".json" hidden></label>
         </div>
-        <div class="st-metrics" id="st-metrics" hidden>
-          <div class="st-metric"><small>Source</small><b id="st-m-name">-</b></div>
-          <div class="st-metric"><small>Resolution</small><b id="st-m-res">-</b></div>
-          <div class="st-metric"><small>Duration</small><b id="st-m-dur">-</b></div>
-          <div class="st-metric"><small>Frame Rate</small><b id="st-m-fps">-</b></div>
-          <div class="st-metric"><small>Original Audio</small><b id="st-m-aud">-</b></div>
-        </div>
-      </section>
-
-      <section class="st-card">
-        <div class="st-inline" style="justify-content:space-between;margin-bottom:8px">
-          <h2 style="margin:0">2. Paste Script &amp; Edit Timings</h2>
-          <div class="st-inline">
-            <button type="button" class="btn ghost" id="st-sample">Load sample script</button>
-            <button type="button" class="btn ghost" id="st-saveproj">Save project (.json)</button>
-            <label class="btn ghost" style="margin:0;cursor:pointer">Load project (.json)<input type="file" id="st-loadproj" accept=".json" hidden></label>
-          </div>
-        </div>
-        <div class="st-field">
-          <label>Supported formats: <code>0:00 - 0:11 | text</code>, <code>0:12-0:23 | text</code>, <code>00:24 - 00:36 text</code>, <code>0:38 | text</code></label>
-          <textarea id="st-script" rows="5">0:00 - 0:05 | Wait until you see what happens next!
+      </div>
+      <div class="st-field">
+        <label>Supported formats: <code>0:00 - 0:11 | text</code>, <code>0:12-0:23 | text</code>, <code>00:24 - 00:36 text</code>, <code>0:38 | text</code></label>
+        <textarea id="st-script" rows="5">0:00 - 0:05 | Wait until you see what happens next!
 0:05.5 - 0:11 | Nobody expected that clutch move at the end.</textarea>
-        </div>
-        <div class="st-inline" style="margin:8px 0 12px">
-          <button type="button" class="btn" id="st-parse">Parse script into table</button>
-          <button type="button" class="btn ghost" id="st-addrow">+ Add line</button>
-          <button type="button" class="btn ghost" id="st-autoadj">Auto-adjust timings</button>
-          <button type="button" class="btn ghost" id="st-shorten">AI shorten to fit</button>
-        </div>
-        <table class="st-table">
-          <thead><tr><th style="width:40px">#</th><th style="width:110px">Start (s)</th><th style="width:110px">End (s)</th><th>Caption / Spoken Text</th><th style="width:70px"></th></tr></thead>
-          <tbody id="st-tbody"></tbody>
-        </table>
-        <div id="st-warns"></div>
-      </section>
+      </div>
+      <div class="st-inline" style="margin:8px 0 12px">
+        <button type="button" class="btn" id="st-parse">Parse script into table</button>
+        <button type="button" class="btn ghost" id="st-addrow">+ Add line</button>
+        <button type="button" class="btn ghost" id="st-autoadj">Auto-adjust timings</button>
+        <button type="button" class="btn ghost" id="st-shorten">AI shorten to fit</button>
+      </div>
+      <table class="st-table">
+        <thead><tr><th style="width:40px">#</th><th style="width:110px">Start (s)</th><th style="width:110px">End (s)</th><th>Caption / Spoken Text</th><th style="width:70px"></th></tr></thead>
+        <tbody id="st-tbody"></tbody>
+      </table>
+      <div id="st-warns"></div>
+    </section>
 
-      <section class="st-card">
-        <h2>3. Style, Voice-Over, Watermark &amp; CTA</h2>
-        <div class="st-grid3">
-          <div>
-            <div class="st-field"><label>Font</label>
-              <select id="st-font"><option>Arial Black</option><option>Impact</option><option>Segoe UI</option><option>Arial</option><option>Verdana</option></select>
-            </div>
-            <div class="st-grid2" style="gap:8px">
-              <div class="st-field"><label>Font Size</label><input id="st-size" type="number" min="24" max="110" value="58"></div>
-              <div class="st-field"><label>Quality (CRF)</label><input id="st-crf" type="number" min="18" max="20" value="19"></div>
-            </div>
-            <div class="st-grid2" style="gap:8px">
-              <div class="st-field"><label>Text Color</label><input id="st-color" type="color" value="#FFFFFF"></div>
-              <div class="st-field"><label>Outline Color</label><input id="st-ocolor" type="color" value="#000000"></div>
-            </div>
-            <div class="st-grid2" style="gap:8px">
-              <div class="st-field"><label>Outline</label><input id="st-outline" type="number" min="0" max="12" step="0.5" value="4"></div>
-              <div class="st-field"><label>Shadow</label><input id="st-shadow" type="number" min="0" max="10" step="0.5" value="2"></div>
-            </div>
-            <div class="st-grid2" style="gap:8px">
-              <div class="st-field"><label>Position</label><select id="st-pos"><option value="bottom">Bottom</option><option value="middle">Middle</option><option value="top">Top</option></select></div>
-              <div class="st-field"><label>Animation</label><select id="st-anim"><option value="pop">Pop</option><option value="fade">Fade</option><option value="none">None</option></select></div>
-            </div>
-            <label class="st-inline" style="margin-top:6px"><input type="checkbox" id="st-bgbox"> Background box behind captions</label>
+    <section class="card">
+      <h3>3. Style, Voice-Over, Watermark &amp; CTA</h3>
+      <div class="st-grid3">
+        <div>
+          <div class="st-field"><label>Font</label>
+            <select id="st-font"><option>Arial Black</option><option>Impact</option><option>Segoe UI</option><option>Arial</option><option>Verdana</option></select>
           </div>
-
-          <div>
-            <label class="st-inline" style="margin:6px 0 10px;font-weight:600"><input type="checkbox" id="st-vo-en"> Generate speech from lines (AI voice-over)</label>
-            <div class="st-field"><label>TTS Engine</label>
-              <select id="st-vo-eng"><option value="edge-tts">edge-tts (Natural online Microsoft voices)</option><option value="offline">offline (Windows built-in voice)</option></select>
-            </div>
-            <div class="st-field"><label>Voice</label>
-              <select id="st-vo-name">
-                <option value="en-IN-PrabhatNeural">Prabhat (Indian English / Hinglish, Male)</option>
-                <option value="en-IN-NeerjaNeural">Neerja (Indian English / Hinglish, Female)</option>
-                <option value="hi-IN-MadhurNeural">Madhur (Hindi, Male)</option>
-                <option value="hi-IN-SwaraNeural">Swara (Hindi, Female)</option>
-                <option value="en-US-AndrewNeural">Andrew (US English, Male)</option>
-                <option value="en-US-AriaNeural">Aria (US English, Female)</option>
-              </select>
-            </div>
-            <div class="st-field"><label>Original video audio volume (<span id="st-ovol-lbl">0.35</span>, 0 = mute)</label>
-              <input id="st-ovol" type="range" min="0" max="1" step="0.05" value="0.35">
-            </div>
+          <div class="st-grid2" style="gap:8px">
+            <div class="st-field"><label>Font Size</label><input id="st-size" type="number" min="24" max="110" value="58"></div>
+            <div class="st-field"><label>Quality (CRF)</label><input id="st-crf" type="number" min="18" max="20" value="19"></div>
           </div>
+          <div class="st-grid2" style="gap:8px">
+            <div class="st-field"><label>Text Color</label><input id="st-color" type="color" value="#FFFFFF"></div>
+            <div class="st-field"><label>Outline Color</label><input id="st-ocolor" type="color" value="#000000"></div>
+          </div>
+          <div class="st-grid2" style="gap:8px">
+            <div class="st-field"><label>Outline</label><input id="st-outline" type="number" min="0" max="12" step="0.5" value="4"></div>
+            <div class="st-field"><label>Shadow</label><input id="st-shadow" type="number" min="0" max="10" step="0.5" value="2"></div>
+          </div>
+          <div class="st-grid2" style="gap:8px">
+            <div class="st-field"><label>Position</label><select id="st-pos"><option value="bottom">Bottom</option><option value="middle">Middle</option><option value="top">Top</option></select></div>
+            <div class="st-field"><label>Animation</label><select id="st-anim"><option value="pop">Pop</option><option value="fade">Fade</option><option value="none">None</option></select></div>
+          </div>
+          <label class="chk" style="margin-top:6px"><input type="checkbox" id="st-bgbox"> Background box behind captions</label>
+        </div>
 
-          <div>
-            <div class="st-field"><label>Corner Text Watermark (blank = none)</label><input id="st-wm-txt" value="@yourhandle"></div>
-            <div class="st-field"><label>Watermark Corner</label>
-              <select id="st-wm-corner"><option value="top-right">top-right</option><option value="top-left">top-left</option><option value="bottom-right">bottom-right</option><option value="bottom-left">bottom-left</option></select>
-            </div>
-            <label class="st-inline" style="margin:6px 0"><input type="checkbox" id="st-wm-bg" checked> Opaque badge behind text watermark</label>
-            <div class="st-field"><label>Optional Image Watermark (PNG/JPG/WEBP)</label><input type="file" id="st-wm-img" accept="image/png,image/jpeg,image/webp"></div>
-            <div class="st-grid2" style="gap:8px">
-              <div class="st-field"><label>Image Width (%)</label><input id="st-wm-scale" type="number" min="5" max="50" value="18"></div>
-              <div class="st-field"><label>Image Opacity</label><input id="st-wm-op" type="number" min="0.1" max="1" step="0.05" value="0.95"></div>
-            </div>
-            <div class="st-grid2" style="gap:8px">
-              <div class="st-field"><label>End-screen CTA (blank = none)</label><input id="st-cta-txt" value="Like, Share &amp; Subscribe!"></div>
-              <div class="st-field"><label>CTA Duration (s)</label><input id="st-cta-sec" type="number" min="0" max="15" step="0.5" value="3.5"></div>
-            </div>
+        <div>
+          <label class="chk" style="margin:6px 0 10px;font-weight:600"><input type="checkbox" id="st-vo-en"> Generate speech from lines (AI voice-over)</label>
+          <div class="st-field"><label>TTS Engine</label>
+            <select id="st-vo-eng"><option value="edge-tts">edge-tts (Natural online Microsoft voices)</option><option value="offline">offline (Windows built-in voice)</option></select>
+          </div>
+          <div class="st-field"><label>Voice</label>
+            <select id="st-vo-name">
+              <option value="en-IN-PrabhatNeural">Prabhat (Indian English / Hinglish, Male)</option>
+              <option value="en-IN-NeerjaNeural">Neerja (Indian English / Hinglish, Female)</option>
+              <option value="hi-IN-MadhurNeural">Madhur (Hindi, Male)</option>
+              <option value="hi-IN-SwaraNeural">Swara (Hindi, Female)</option>
+              <option value="en-US-AndrewNeural">Andrew (US English, Male)</option>
+              <option value="en-US-AriaNeural">Aria (US English, Female)</option>
+            </select>
+          </div>
+          <div class="st-field"><label>Original video audio volume (<span id="st-ovol-lbl">0.35</span>, 0 = mute)</label>
+            <input id="st-ovol" type="range" min="0" max="1" step="0.05" value="0.35">
           </div>
         </div>
-      </section>
 
-      <section class="st-card">
-        <h2>4. Preview &amp; Export</h2>
-        <div class="st-inline">
-          <label class="st-inline">Preview start (s) <input id="st-pstart" type="number" min="0" step="0.5" value="0" style="width:85px;background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:7px"></label>
-          <label class="st-inline">Length (5-10s) <input id="st-plen" type="number" min="5" max="10" step="1" value="7" style="width:70px;background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:7px"></label>
-          <button type="button" class="btn ghost" id="st-prev-btn">Preview 5-10s</button>
-          <button type="button" class="btn good" id="st-exp-btn">Export Final MP4 + SRT</button>
-        </div>
-        <div class="jobmsg" id="st-msg" style="margin-top:8px"></div>
-        <div class="st-grid2" style="margin-top:12px">
-          <div id="st-prev-wrap" hidden>
-            <b>Preview Clip</b>
-            <video id="st-prev-vid" class="st-video" controls playsinline></video>
+        <div>
+          <div class="st-field"><label>Corner Text Watermark (blank = none)</label><input id="st-wm-txt" value="@yourhandle"></div>
+          <div class="st-field"><label>Watermark Corner</label>
+            <select id="st-wm-corner"><option value="top-right">top-right</option><option value="top-left">top-left</option><option value="bottom-right">bottom-right</option><option value="bottom-left">bottom-left</option></select>
           </div>
-          <div id="st-exp-wrap" hidden>
-            <b>Final Export</b>
-            <video id="st-exp-vid" class="st-video" controls playsinline></video>
-            <div class="row">
-              <a class="btn good" id="st-dl-mp4" download>Download MP4</a>
-              <a class="btn ghost" id="st-dl-srt" download>Download SRT</a>
-            </div>
+          <label class="chk" style="margin:6px 0"><input type="checkbox" id="st-wm-bg" checked> Opaque badge behind text watermark</label>
+          <div class="st-field"><label>Optional Image Watermark (PNG/JPG/WEBP)</label><input type="file" id="st-wm-img" accept="image/png,image/jpeg,image/webp"></div>
+          <div class="st-grid2" style="gap:8px">
+            <div class="st-field"><label>Image Width (%)</label><input id="st-wm-scale" type="number" min="5" max="50" value="18"></div>
+            <div class="st-field"><label>Image Opacity</label><input id="st-wm-op" type="number" min="0.1" max="1" step="0.05" value="0.95"></div>
+          </div>
+          <div class="st-grid2" style="gap:8px">
+            <div class="st-field"><label>End-screen CTA (blank = none)</label><input id="st-cta-txt" value="Like, Share &amp; Subscribe!"></div>
+            <div class="st-field"><label>CTA Duration (s)</label><input id="st-cta-sec" type="number" min="0" max="15" step="0.5" value="3.5"></div>
           </div>
         </div>
-      </section>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>4. Preview &amp; Export</h3>
+      <div class="st-inline">
+        <label class="st-inline">Preview start (s) <input id="st-pstart" type="number" min="0" step="0.5" value="0" style="width:85px"></label>
+        <label class="st-inline">Length (5-10s) <input id="st-plen" type="number" min="5" max="10" step="1" value="7" style="width:70px"></label>
+        <button type="button" class="btn ghost" id="st-prev-btn">Preview 5-10s</button>
+        <button type="button" class="btn good" id="st-exp-btn">Export Final MP4 + SRT</button>
+      </div>
+      <div class="jobmsg" id="st-msg" style="margin-top:8px"></div>
+      <div class="st-grid2" style="margin-top:12px">
+        <div id="st-prev-wrap" hidden>
+          <b>Preview Clip</b>
+          <video id="st-prev-vid" class="st-video" controls playsinline></video>
+        </div>
+        <div id="st-exp-wrap" hidden>
+          <b>Final Export</b>
+          <video id="st-exp-vid" class="st-video" controls playsinline></video>
+          <div class="row">
+            <a class="btn good" id="st-dl-mp4" download>Download MP4</a>
+            <a class="btn ghost" id="st-dl-srt" download>Download SRT</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <!-- ================= QUEUE ================= -->
+  <section id="view-queue" hidden>
+    <div class="card">
+      <h3>Currently running <button class="btn danger sm" id="q-clear" type="button">Clear waiting queue</button></h3>
+      <div id="q-running" class="sub">No job currently running.</div>
     </div>
-  </main>
+    <div class="card">
+      <h3>Waiting jobs</h3>
+      <div id="q-list" class="sub">Queue is empty. Use "+ Add to Queue" on the Producer Desk.</div>
+    </div>
+  </section>
+
+  <!-- ================= WATCHED CHANNELS ================= -->
+  <section id="view-watched" hidden>
+    <div class="card">
+      <h3>Add a channel to watch</h3>
+      <div class="st-inline">
+        <input id="wc-url" placeholder="https://www.youtube.com/@channel or Twitch/Kick channel URL" style="flex:1;min-width:260px">
+        <input id="wc-name" placeholder="Channel label (optional)" style="width:190px">
+        <button class="btn" id="wc-add" type="button">+ Watch channel</button>
+      </div>
+      <div class="jobmsg" id="wc-msg"></div>
+    </div>
+    <div id="wc-list"></div>
+  </section>
+
+  <!-- ================= CREATORS ================= -->
+  <section id="view-creators" hidden>
+    <div class="card">
+      <h3>Create / Edit Creator Profile</h3>
+      <input type="hidden" id="cr-id">
+      <div class="st-grid3">
+        <div class="st-field"><label>Creator Name</label><input id="cr-name" placeholder="e.g. Gaming Channel"></div>
+        <div class="st-field"><label>Watermark Handle</label><input id="cr-handle" placeholder="@yourhandle"></div>
+        <div class="st-field"><label>Topic / Game</label><input id="cr-game" placeholder="GTA 6 / Podcast"></div>
+        <div class="st-field"><label>Language</label><select id="cr-lang"><option value="hinglish">hinglish</option><option value="english">english</option><option value="hindi">hindi</option></select></div>
+        <div class="st-field"><label>Video Type</label><select id="cr-vtype"><option value="auto">Auto-detect</option><option value="talking_head">Talking head</option><option value="podcast">Podcast</option><option value="webinar">Webinar</option><option value="product_demo">Product demo</option><option value="gaming">Gaming</option><option value="sports">Sports</option></select></div>
+        <div class="st-field"><label>Caption Style</label><select id="cr-cap"><option value="streamer">streamer</option><option value="hormozi">hormozi</option><option value="beast">beast</option><option value="neon">neon</option><option value="clean">clean</option></select></div>
+      </div>
+      <div class="st-field"><label>Channel Style Hint (AI prompt)</label><input id="cr-style" placeholder="fast, funny, high-energy reactions"></div>
+      <div class="row">
+        <button class="btn" id="cr-save" type="button">Save creator profile</button>
+        <button class="btn ghost" id="cr-reset" type="button">New profile</button>
+      </div>
+      <div class="jobmsg" id="cr-msg"></div>
+    </div>
+    <div id="cr-list" class="st-grid2"></div>
+  </section>
+
+  <!-- ================= MODELS ================= -->
+  <section id="view-models" hidden>
+    <div id="models-grid" class="st-grid2"></div>
+  </section>
+
+  <!-- ================= SETTINGS ================= -->
+  <section id="view-settings" hidden>
+    <div class="st-grid2" style="margin-bottom:16px">
+      <div class="card">
+        <h3>Background Mode &amp; System Tray</h3>
+        <label class="chk" style="margin:6px 0 8px">
+          <input type="checkbox" id="set-tray-enabled">
+          <span><b>Keep running in the system tray when the window is closed</b></span>
+        </label>
+        <div class="sub" id="set-tray-note" style="margin-bottom:10px">Checking platform tray support...</div>
+        <div class="subbox" style="margin:8px 0">
+          <div class="vh" style="margin-bottom:6px"><span>Tasks allowed to continue while hidden in tray</span></div>
+          <div style="display:grid;gap:7px">
+            <label class="chk"><input type="checkbox" id="set-bg-jobs"> Continue active &amp; queued clipping jobs</label>
+            <label class="chk"><input type="checkbox" id="set-bg-renders"> Continue clip rendering, AI scoring &amp; remakes</label>
+            <label class="chk"><input type="checkbox" id="set-bg-uploads"> Continue queued YouTube uploads</label>
+          </div>
+        </div>
+        <div class="sub" id="set-bg-status">Background status: Idle</div>
+        <div id="set-bg-errors" hidden style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h3>AI Provider &amp; Secure Credentials</h3>
+        <div class="sub" id="set-cred-store" style="margin-bottom:8px">Credential store: checking...</div>
+        <div class="st-grid2">
+          <div class="st-field">
+            <label>Active AI Provider</label>
+            <select id="set-ai-provider">
+              <option value="omniroute">OmniRoute</option>
+              <option value="gemini">Google AI Studio (Gemini)</option>
+              <option value="groq">Groq (Free Tier)</option>
+              <option value="openrouter">OpenRouter (Free Tier)</option>
+              <option value="ollama">Ollama (Local)</option>
+            </select>
+          </div>
+          <div class="st-field" id="set-ai-url-wrap">
+            <label>Base URL</label>
+            <input id="set-ai-url" placeholder="http://localhost:20128/v1">
+          </div>
+        </div>
+        <div class="st-warn" id="set-provider-note" style="margin:6px 0 10px;font-size:12px"></div>
+        <div class="st-field">
+          <label>Model (pick or enter custom ID)</label>
+          <div class="st-inline">
+            <select id="set-ai-model-sel" style="flex:1;min-width:160px"></select>
+            <input id="set-ai-model" style="flex:1;min-width:160px" placeholder="Model ID">
+            <button class="btn ghost sm" id="b-ai-refresh" type="button">Refresh models</button>
+          </div>
+        </div>
+        <div id="set-key-row">
+          <div class="st-field">
+            <label>API Key <span id="set-key-status" style="color:var(--ok);margin-left:6px"></span></label>
+            <div class="st-inline">
+              <input id="set-ai-key" type="password" autocomplete="new-password" placeholder="Enter or update API key (stored securely)..." style="flex:1;min-width:200px">
+              <button class="btn sm" id="b-key-save" type="button">Save key</button>
+              <button class="btn danger sm" id="b-key-remove" type="button">Remove</button>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn blue sm" id="b-ai-test" type="button">Test connection</button>
+          <label class="chk" style="margin-left:auto"><input type="checkbox" id="set-local-fallback"> Fallback to Ollama if primary fails</label>
+        </div>
+        <div class="jobmsg" id="set-ai-msg"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="st-grid3">
+        <div>
+          <h3>Stream &amp; Clip</h3>
+          <div class="st-field"><label>Topic / Game</label><input id="set-game"></div>
+          <div class="st-field"><label>Language</label><input id="set-lang"></div>
+          <div class="st-field"><label>Handle Watermark</label><input id="set-handle"></div>
+          <div class="st-field"><label>Style Hint</label><input id="set-style"></div>
+          <div class="st-field"><label>Pre Seconds</label><input id="set-pre" type="number"></div>
+          <div class="st-field"><label>Post Seconds</label><input id="set-post" type="number"></div>
+        </div>
+        <div>
+          <h3>Triggers &amp; Layout</h3>
+          <div class="st-field"><label>Shout Over dB</label><input id="set-shout" type="number" step="0.5"></div>
+          <div class="st-field"><label>Sustain Seconds</label><input id="set-sustain" type="number"></div>
+          <div class="st-field"><label>Chat Ratio</label><input id="set-cratio" type="number" step="0.1"></div>
+          <div class="st-field"><label>Default Layout</label><select id="set-layout"><option value="auto">auto</option><option value="blur">blur</option><option value="split">split</option><option value="crop">crop</option></select></div>
+          <div class="st-field"><label>Video Encoder</label><select id="set-enc"><option value="auto">auto</option><option value="gpu">gpu</option><option value="cpu">cpu</option></select></div>
+          <div class="st-field"><label>Caption Highlight Hex</label><input id="set-hl"></div>
+        </div>
+        <div>
+          <h3>Local Ollama &amp; Upload</h3>
+          <div class="st-field"><label>AI Scoring Enabled</label><select id="set-ai-enabled"><option value="true">Enabled</option><option value="false">Disabled (built-in heuristic)</option></select></div>
+          <div class="st-field"><label>Local Ollama Model</label><input id="set-lmodel"></div>
+          <div class="st-field"><label>Min Best Score (1-10)</label><input id="set-minscore" type="number" min="1" max="10"></div>
+          <div class="st-field"><label>YouTube Privacy</label><select id="set-priv"><option value="private">private</option><option value="unlisted">unlisted</option><option value="public">public</option></select></div>
+          <div class="st-field"><label>Default Voice</label><input id="set-voice"></div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn good" id="set-save" type="button">Save settings</button>
+      </div>
+      <div class="jobmsg" id="set-msg"></div>
+    </div>
+  </section>
 </div>
 
+<!-- ================= CLIP DETAILS DRAWER ================= -->
 <div id="drawer" aria-hidden="true">
   <div class="sheet" role="dialog" aria-label="Clip details">
     <button class="close" id="close" aria-label="Close">&times;</button>
@@ -361,6 +774,7 @@ canvas{display:block;width:100%;height:170px}
       <p class="reason" id="d-meta"></p>
       <p class="reason" id="d-reason"></p>
       <div class="row">
+        <button class="btn" id="b-remake" type="button" hidden>Remake clip</button>
         <button class="btn good" id="b-approve">Approve</button>
         <button class="btn ghost" id="b-reject">Reject</button>
         <a class="btn ghost" id="b-dl" download>Download</a>
@@ -368,29 +782,60 @@ canvas{display:block;width:100%;height:170px}
         <button class="btn danger" id="b-del">Delete</button>
       </div>
       <div class="field"><label>Title</label>
-        <div class="copybox"><input id="d-t" readonly><button class="btn ghost" data-copy="d-t">Copy</button></div></div>
+        <div class="copybox"><input id="d-t" readonly><button class="btn ghost sm" data-copy="d-t">Copy</button></div></div>
       <div class="field"><label>Hashtags</label>
-        <div class="copybox"><input id="d-h" readonly><button class="btn ghost" data-copy="d-h">Copy</button></div></div>
-      <div class="field"><label>Change the cut (seconds inside the original footage, <span id="d-raw"></span> long)</label>
+        <div class="copybox"><input id="d-h" readonly><button class="btn ghost sm" data-copy="d-h">Copy</button></div></div>
+
+      <div class="field"><label>Change the cut &amp; layout (seconds inside raw footage, <span id="d-raw"></span> long)</label>
         <div class="two">
           <input id="d-s" type="number" step="0.1" min="0" aria-label="Start">
           <input id="d-e" type="number" step="0.1" min="0" aria-label="End">
           <select id="d-l" aria-label="Layout">
-            <option value="auto">Auto (AI face detect)</option>
+            <option value="auto">Auto (AI reframe)</option>
             <option value="blur">Blurred background</option>
-            <option value="split">Game on top, face below</option>
+            <option value="split">Split-screen</option>
             <option value="crop">Centre crop</option>
+            <option value="podcast">Podcast multi-cam</option>
+            <option value="webinar">Webinar / screen</option>
+            <option value="longform">Longform (16:9)</option>
+            <option value="vertical">Vertical Live (9:16)</option>
           </select>
         </div>
       </div>
       <div class="row"><button class="btn" id="b-re">Cut again</button></div>
-      <div class="voicebox">
+
+      <div class="subbox">
+        <div class="vh"><span>Hook title card (shown at start of clip)</span>
+          <label class="chk"><input type="checkbox" id="d-hook-on"> Enable hook card</label>
+        </div>
+        <div class="copybox">
+          <input id="d-hook-txt" placeholder="Hook card headline...">
+          <button class="btn ghost sm" id="b-hook-save" type="button">Apply hook</button>
+        </div>
+      </div>
+
+      <div class="subbox" id="d-join-box" hidden>
+        <div class="vh"><span>Joined Moments [beta]</span>
+          <button class="btn danger sm" id="b-join-undo" type="button">Undo join</button>
+        </div>
+        <div id="d-join-segs" style="font-size:12.5px;color:var(--mute)"></div>
+      </div>
+
+      <div class="subbox">
+        <div class="vh"><span>AI B-roll image inserts (editable per clip)</span>
+          <button class="btn ghost sm" id="b-broll-add" type="button">+ Add B-roll</button>
+        </div>
+        <div id="d-broll-list"></div>
+        <div class="row" style="margin:6px 0 0"><button class="btn sm" id="b-broll-save" type="button">Apply B-roll</button></div>
+      </div>
+
+      <div class="subbox">
         <div class="vh"><span>Commentary voiceover (lowers game audio while speaking)</span><span class="vtag" id="d-vs">No voice</span></div>
         <div class="field" style="margin:0 0 8px">
           <textarea id="d-vt" rows="2" placeholder="Write your reaction/commentary line, or click Draft line..."></textarea>
         </div>
         <div class="row" style="margin:6px 0">
-          <select id="d-vv" aria-label="AI voice" style="flex:1;min-width:170px;background:var(--fog);border:1px solid var(--line);border-radius:3px;padding:8px 10px;color:inherit">
+          <select id="d-vv" aria-label="AI voice" style="flex:1;min-width:170px">
             <option value="en-IN-PrabhatNeural">Prabhat (Indian English / Hinglish, Male)</option>
             <option value="en-IN-NeerjaNeural">Neerja (Indian English / Hinglish, Female)</option>
             <option value="hi-IN-MadhurNeural">Madhur (Hindi, Male)</option>
@@ -398,16 +843,17 @@ canvas{display:block;width:100%;height:170px}
             <option value="en-US-AndrewNeural">Andrew (US English, Male)</option>
             <option value="en-US-AriaNeural">Aria (US English, Female)</option>
           </select>
-          <button class="btn ghost" id="b-vdraft">Draft line</button>
-          <button class="btn" id="b-vadd">Add AI voice</button>
+          <button class="btn ghost sm" id="b-vdraft">Draft line</button>
+          <button class="btn sm" id="b-vadd">Add AI voice</button>
         </div>
-        <div class="row" style="margin:8px 0 0">
-          <button class="btn ghost" id="b-vrec">Record my voice</button>
-          <button class="btn ghost" id="b-vclear">Remove voice</button>
+        <div class="row" style="margin:6px 0 0">
+          <button class="btn ghost sm" id="b-vrec">Record my voice</button>
+          <button class="btn ghost sm" id="b-vclear">Remove voice</button>
         </div>
       </div>
+
       <div class="row" style="margin:10px 0">
-        <button class="btn" id="b-tostudio">Edit in Caption Studio</button>
+        <button class="btn blue" id="b-tostudio">Edit in Caption Studio</button>
         <button class="btn ghost" id="b-hfopen">Open in HyperFrames Studio</button>
         <button class="btn ghost" id="b-hfrender">Render via HyperFrames</button>
       </div>
@@ -419,7 +865,9 @@ canvas{display:block;width:100%;height:170px}
 
 <script>
 const $ = s => document.querySelector(s);
-let S = null, filter = 'all', openId = null, sig = '', openVideoKey = '', jobInit = false;
+const $$ = s => Array.from(document.querySelectorAll(s));
+let S = null, filter = 'all', openId = null, sig = '', openVideoKey = '', jobInit = false, settingsInit = false;
+let selectedVType = 'auto', selectedCLen = 'auto', drawerBroll = [];
 let mediaRec = null, recChunks = [], recTimer = null, recSec = 0, recStream = null;
 
 async function post(url, body) {
@@ -428,147 +876,890 @@ async function post(url, body) {
   if (!r.ok) throw new Error(j.error || 'Something went wrong');
   return j;
 }
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
+// ---- Navigation
+function switchTab(tab) {
+  $$('#main-nav button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+  ['dashboard','clipper','studio','queue','watched','creators','models','settings'].forEach(t => {
+    const el = $('#view-' + t);
+    if (el) el.hidden = t !== tab;
+  });
+  if (tab === 'clipper' && S) drawHype();
+}
+$('#main-nav').addEventListener('click', e => {
+  const b = e.target.closest('button[data-tab]');
+  if (b) switchTab(b.dataset.tab);
+});
+
+// ---- Pill Selectors
+$('#vtype-cards').addEventListener('click', e => {
+  const b = e.target.closest('[data-vtype]'); if (!b) return;
+  selectedVType = b.dataset.vtype;
+  $$('#vtype-cards [data-vtype]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  if (selectedVType === 'podcast') $('#job-layout').value = 'podcast';
+  else if (selectedVType === 'gaming') $('#job-layout').value = 'split';
+  else if (selectedVType === 'webinar' || selectedVType === 'product_demo') $('#job-layout').value = 'webinar';
+});
+$('#clen-cards').addEventListener('click', e => {
+  const b = e.target.closest('[data-clen]'); if (!b) return;
+  selectedCLen = b.dataset.clen;
+  $$('#clen-cards [data-clen]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+});
+$('#opt-longform').onchange = () => {
+  if ($('#opt-longform').checked) { $('#opt-vertical').checked = false; $('#job-layout').value = 'longform'; }
+};
+$('#opt-vertical').onchange = () => {
+  if ($('#opt-vertical').checked) { $('#opt-longform').checked = false; $('#job-layout').value = 'vertical'; }
+};
+
+function gatherJobOptions() {
+  const crId = $('#job-creator').value;
+  const cr = (S?.creators || []).find(c => c.id === crId);
+  return {
+    captions_enabled: $('#opt-captions').checked,
+    caption_style: $('#opt-capstyle').value,
+    tiktok_60s: selectedCLen === 'long',
+    longform: $('#opt-longform').checked,
+    vertical_live: $('#opt-vertical').checked,
+    watermark_enabled: $('#opt-watermark').checked,
+    join_moments: $('#opt-join').checked,
+    ai_instructions: $('#opt-instructions').value.trim(),
+    ai_broll: $('#opt-broll').checked,
+    open_on_hook: $('#opt-hook').checked,
+    video_type: selectedVType,
+    clip_length: selectedCLen,
+    creator_id: crId,
+    creator_name: cr ? cr.name : '',
+  };
+}
+
+// ---- Polling & Render
 async function poll() {
   try {
     S = await (await fetch('/api/state')).json();
     render();
-  } catch (e) { $('#src').textContent = 'The clipper has stopped. Start it again to keep clipping.'; }
+  } catch (e) { $('#src').textContent = 'Clipper stopped. Restart to keep clipping.'; }
 }
 
 function render() {
-  const modeText = {live:'Recording a live stream', vod:'Scanning a past stream', review:'Review only', idle:'Starting'}[S.mode] || S.mode;
+  const modeText = {live:'Live', vod:'Scanning', review:'Ready', idle:'Starting'}[S.mode] || S.mode;
   $('#src').textContent = modeText + (S.source ? ': ' + S.source : '');
   $('#cn').textContent = S.clipnow_seconds;
   $('#clipnow').disabled = !S.live || S.lamps.recorder.s !== 'ok';
   const names = {recorder:'Recorder', audio:'Audio', chat:'Chat', whisper:'Captions', ai:'Gemini', youtube:'YouTube'};
   $('#lamps').innerHTML = Object.keys(names).map(k => {
     const l = S.lamps[k];
-    return `<li><span class="dot ${l.s}"></span><b>${names[k]}</b><small>${esc(l.t)}</small></li>`;
+    return `<div class="lamp-chip" title="${esc(l.t)}"><span class="dot ${l.s}"></span><span><b>${names[k]}</b> ${esc(l.t)}</span></div>`;
   }).join('');
-  $('#busy').textContent = (S.busy || 'Idle') + (S.queue ? `  (${S.queue} waiting)` : '');
+  $('#busy').textContent = (S.busy || 'Idle') + (S.queue ? ` (${S.queue} waiting)` : '');
   $('#log').innerHTML = S.log.slice().reverse().map(l => `<li>${esc(l)}</li>`).join('');
+  $('#nav-q-cnt').textContent = String((S.job_queue || []).length + (S.job_running ? 1 : 0));
+  $('#nav-c-cnt').textContent = String((S.clips || []).length);
+  const failedClips = (S.clips || []).filter(c => c.status === 'error');
+  const remakableFailed = failedClips.filter(c => c.can_remake);
+  const navF = $('#nav-f-cnt');
+  if (navF) {
+    navF.hidden = !failedClips.length;
+    navF.textContent = `${failedClips.length} failed`;
+  }
+  const fCnt = $('#f-failed-cnt');
+  if (fCnt) fCnt.textContent = failedClips.length ? `(${failedClips.length})` : '';
+  const fb = $('#failed-banner');
+  if (fb) {
+    fb.hidden = !failedClips.length;
+    if (failedClips.length) {
+      $('#failed-banner-title').textContent = `${failedClips.length} clip${failedClips.length === 1 ? '' : 's'} failed or ${failedClips.length === 1 ? 'was' : 'were'} interrupted`;
+      $('#failed-banner-sub').textContent = remakableFailed.length
+        ? `${remakableFailed.length} clip${remakableFailed.length === 1 ? '' : 's'} can be remade from saved footage.`
+        : 'Original footage is no longer available for these clips.';
+      $('#b-remake-all').disabled = !remakableFailed.length;
+      $('#b-remake-all').textContent = remakableFailed.length ? `Remake all failed (${remakableFailed.length})` : 'Cannot remake';
+    }
+  }
+
+  if (S.sys) {
+    $('#sys-cpu').textContent = `${S.sys.cpu ?? 0}%`;
+    $('#sys-ram').textContent = `${S.sys.ram ?? 0}%`;
+    const g = S.sys.gpu || {};
+    $('#sys-gpu').textContent = g.pct != null ? `${g.pct}% · ${g.used_gb}/${g.total_gb} GB` : 'N/A';
+    const d = S.sys.storage || {};
+    $('#sys-disk').textContent = `${d.used_gb ?? 0} GB (${d.free_gb ?? 0} GB free)`;
+  }
+
   if (!jobInit && S.settings) {
     jobInit = true;
     $('#job-game').value = S.settings.game || '';
     if (S.settings.layout) $('#job-layout').value = S.settings.layout;
     if (S.settings.handle) $('#st-wm-txt').value = S.settings.handle;
+    if (S.settings.caption_style) $('#opt-capstyle').value = S.settings.caption_style;
+    $('#opt-captions').checked = S.settings.captions_enabled !== false;
+  }
+  if (!settingsInit && S.editable_settings) {
+    settingsInit = true;
+    populateSettingsForm(S.editable_settings);
   }
   const running = !!S.job_running;
   $('#job-start').disabled = running;
   $('#job-stop').disabled = !running;
+
+  renderCreatorDropdown();
+  renderProcessedVideos();
+  renderQueueView();
+  renderWatchedChannels();
+  renderCreatorsView();
+  renderModelsView();
+  renderBackgroundStatus();
   drawHype();
   renderGrid();
   syncOpenClip();
   syncStudioClipList();
 }
 
-function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+// ---- Processed Videos
+function renderProcessedVideos() {
+  const q = ($('#pv-search').value || '').trim().toLowerCase();
+  const sort = $('#pv-sort').value;
+  let list = (S.processed_videos || []).filter(v =>
+    !q || String(v.title || '').toLowerCase().includes(q) || String(v.channel || '').toLowerCase().includes(q)
+  );
+  if (sort === 'oldest') list.sort((a,b) => (a.created||0) - (b.created||0));
+  else if (sort === 'clips') list.sort((a,b) => (b.clip_count||0) - (a.clip_count||0));
+  else if (sort === 'title') list.sort((a,b) => String(a.title||'').localeCompare(String(b.title||'')));
+  else list.sort((a,b) => (b.created||0) - (a.created||0));
 
+  $('#pv-list').innerHTML = list.length ? list.map(v => `
+    <div class="pv-item">
+      <div style="min-width:0">
+        <b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(v.title)}</b>
+        <small>${esc(v.channel || 'Local')} · ${v.clip_count ?? 0} clips · ${esc(v.video_type || 'auto')}</small>
+      </div>
+      <div class="st-inline">
+        <button class="btn ghost sm" type="button" onclick="switchTab('clipper')">Clips</button>
+        <button class="btn danger sm" type="button" data-pvdel="${esc(v.id)}">&times;</button>
+      </div>
+    </div>`).join('') : '<div class="sub">No processed videos yet.</div>';
+}
+$('#pv-search').oninput = () => S && renderProcessedVideos();
+$('#pv-sort').onchange = () => S && renderProcessedVideos();
+$('#pv-list').addEventListener('click', async e => {
+  const b = e.target.closest('[data-pvdel]'); if (!b) return;
+  await post('/api/processed/delete', {id: b.dataset.pvdel});
+  poll();
+});
+
+// ---- Ask Stream Clipper
+$('#ask-btn').onclick = async () => {
+  const q = $('#ask-input').value.trim(); if (!q) return;
+  const b = $('#ask-btn'); b.disabled = true; b.textContent = 'Thinking...';
+  try {
+    const r = await post('/api/ask', {question: q});
+    const ans = $('#ask-answer'); ans.hidden = false;
+    ans.textContent = `${r.answer}\n\n— ${r.source}`;
+  } catch (e) {
+    const ans = $('#ask-answer'); ans.hidden = false; ans.textContent = e.message;
+  } finally { b.disabled = false; b.textContent = 'Ask'; }
+};
+$('#ask-input').addEventListener('keydown', e => { if (e.key === 'Enter') $('#ask-btn').click(); });
+
+// ---- Queue View
+function renderQueueView() {
+  $('#q-running').innerHTML = S.job_running
+    ? `<b>${esc(S.source || 'Active job')}</b><div class="sub">${esc(S.busy || 'Processing...')}</div>`
+    : 'No job currently running.';
+  const jq = S.job_queue || [];
+  $('#q-list').innerHTML = jq.length ? jq.map((j, i) => `
+    <div class="pv-item">
+      <div><b>#${i+1} ${esc(j.source)}</b><small>Mode: ${esc(j.mode)} · Layout: ${esc(j.layout)} · Max clips: ${j.top}</small></div>
+      <button class="btn danger sm" type="button" data-qrm="${esc(j.id)}">Remove</button>
+    </div>`).join('') : 'Queue is empty. Use "+ Add to Queue" on the Producer Desk.';
+}
+$('#q-list').addEventListener('click', async e => {
+  const b = e.target.closest('[data-qrm]'); if (!b) return;
+  await post('/api/queue/remove', {id: b.dataset.qrm});
+  poll();
+});
+$('#q-clear').onclick = async () => { await post('/api/queue/clear'); poll(); };
+
+// ---- Watched Channels
+function renderWatchedChannels() {
+  const list = S.watched_channels || [];
+  $('#wc-list').innerHTML = list.length ? list.map(ch => `
+    <div class="card">
+      <div class="st-inline" style="justify-content:space-between;margin-bottom:8px">
+        <div>
+          <h3 style="margin:0">${esc(ch.name)}</h3>
+          <small class="sub">${esc(ch.url)}${ch.error ? ' · Error: ' + esc(ch.error) : ''}</small>
+        </div>
+        <div class="st-inline">
+          <button class="btn sm" type="button" data-wccheck="${esc(ch.id)}">Check now</button>
+          <button class="btn danger sm" type="button" data-wcdel="${esc(ch.id)}">Remove</button>
+        </div>
+      </div>
+      ${(ch.latest && ch.latest.length) ? ch.latest.map(v => `
+        <div class="pv-item" style="margin-top:6px">
+          <div><b>${esc(v.title)}</b><small>${esc(v.url)}</small></div>
+          <div class="st-inline">
+            <button class="btn sm" type="button" data-wcclip="${esc(v.url)}">Start Clipping</button>
+            <button class="btn ghost sm" type="button" data-wcqueue="${esc(v.url)}">+ Queue</button>
+          </div>
+        </div>`).join('') : '<div class="sub">Click "Check now" to load latest videos/streams.</div>'}
+    </div>`).join('') : '<div class="card sub">No watched channels yet. Add a YouTube, Twitch, or Kick channel above.</div>';
+}
+$('#wc-add').onclick = async () => {
+  const m = $('#wc-msg'); m.className = 'jobmsg';
+  try {
+    await post('/api/watched/add', {url: $('#wc-url').value, name: $('#wc-name').value});
+    $('#wc-url').value = ''; $('#wc-name').value = '';
+    m.textContent = 'Channel added.'; poll();
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+$('#wc-list').addEventListener('click', async e => {
+  const chk = e.target.closest('[data-wccheck]');
+  if (chk) {
+    chk.disabled = true; chk.textContent = 'Checking...';
+    try { await post('/api/watched/check', {id: chk.dataset.wccheck}); poll(); }
+    catch (err) { $('#wc-msg').className = 'jobmsg bad'; $('#wc-msg').textContent = err.message; }
+    finally { chk.disabled = false; chk.textContent = 'Check now'; }
+    return;
+  }
+  const del = e.target.closest('[data-wcdel]');
+  if (del) { await post('/api/watched/delete', {id: del.dataset.wcdel}); poll(); return; }
+  const clip = e.target.closest('[data-wcclip]');
+  if (clip) {
+    $('#job-src').value = clip.dataset.wcclip; switchTab('dashboard');
+    $('#job-start').click(); return;
+  }
+  const q = e.target.closest('[data-wcqueue]');
+  if (q) {
+    await post('/api/queue/add', {source: q.dataset.wcqueue, mode: 'vod', options: gatherJobOptions()});
+    poll();
+  }
+});
+
+// ---- Creators
+function renderCreatorDropdown() {
+  const sel = $('#job-creator'), prev = sel.value;
+  const list = S.creators || [];
+  const sigC = list.map(c => c.id + c.name).join('|');
+  if (sel.dataset.sig === sigC) return;
+  sel.dataset.sig = sigC;
+  sel.innerHTML = '<option value="">Creator preset (default)</option>' +
+    list.map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.handle || c.game || 'preset')})</option>`).join('');
+  if (prev) sel.value = prev;
+}
+$('#job-creator').onchange = () => {
+  const cr = (S?.creators || []).find(c => c.id === $('#job-creator').value);
+  if (!cr) return;
+  if (cr.game) $('#job-game').value = cr.game;
+  if (cr.caption_style) $('#opt-capstyle').value = cr.caption_style;
+  if (cr.video_type) {
+    selectedVType = cr.video_type;
+    $$('#vtype-cards [data-vtype]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.vtype === selectedVType)));
+  }
+  $('#opt-watermark').checked = cr.watermark !== false;
+};
+
+function renderCreatorsView() {
+  const list = S.creators || [];
+  $('#cr-list').innerHTML = list.length ? list.map(c => `
+    <div class="card">
+      <h3 style="margin:0 0 4px">${esc(c.name)}</h3>
+      <div class="sub">Handle: ${esc(c.handle || '-')} · Topic: ${esc(c.game || '-')} · Style: ${esc(c.caption_style)} · Type: ${esc(c.video_type)}</div>
+      <div class="row">
+        <button class="btn sm" type="button" data-cruse="${esc(c.id)}">Use on Desk</button>
+        <button class="btn ghost sm" type="button" data-credit="${esc(c.id)}">Edit</button>
+        <button class="btn danger sm" type="button" data-crdel="${esc(c.id)}">Delete</button>
+      </div>
+    </div>`).join('') : '<div class="card sub">No creator profiles saved yet.</div>';
+}
+$('#cr-save').onclick = async () => {
+  const m = $('#cr-msg'); m.className = 'jobmsg';
+  try {
+    await post('/api/creators/save', {
+      id: $('#cr-id').value, name: $('#cr-name').value, handle: $('#cr-handle').value,
+      game: $('#cr-game').value, language: $('#cr-lang').value, video_type: $('#cr-vtype').value,
+      caption_style: $('#cr-cap').value, style_hint: $('#cr-style').value,
+    });
+    $('#cr-id').value = ''; $('#cr-name').value = '';
+    m.textContent = 'Creator profile saved.'; poll();
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+$('#cr-reset').onclick = () => { $('#cr-id').value = ''; $('#cr-name').value = ''; $('#cr-handle').value = ''; $('#cr-game').value = ''; $('#cr-style').value = ''; };
+$('#cr-list').addEventListener('click', async e => {
+  const use = e.target.closest('[data-cruse]');
+  if (use) { $('#job-creator').value = use.dataset.cruse; $('#job-creator').onchange(); switchTab('dashboard'); return; }
+  const ed = e.target.closest('[data-credit]');
+  if (ed) {
+    const c = (S.creators || []).find(x => x.id === ed.dataset.credit); if (!c) return;
+    $('#cr-id').value = c.id; $('#cr-name').value = c.name || ''; $('#cr-handle').value = c.handle || '';
+    $('#cr-game').value = c.game || ''; $('#cr-lang').value = c.language || 'hinglish';
+    $('#cr-vtype').value = c.video_type || 'auto'; $('#cr-cap').value = c.caption_style || 'streamer';
+    $('#cr-style').value = c.style_hint || ''; return;
+  }
+  const del = e.target.closest('[data-crdel]');
+  if (del) { await post('/api/creators/delete', {id: del.dataset.crdel}); poll(); }
+});
+
+// ---- Models & Settings
+let providerModelsCache = {};
+
+function renderBackgroundStatus() {
+  const bg = S?.background;
+  if (!bg) return;
+  const pill = $('#bg-pill');
+  if (pill) {
+    pill.hidden = !bg.tray_enabled && !(bg.errors && bg.errors.length);
+    if (bg.errors && bg.errors.length) {
+      pill.textContent = `Bg errors (${bg.errors.length})`;
+      pill.style.borderColor = 'var(--bad)';
+      pill.style.color = '#fca5a5';
+    } else if (bg.tray_enabled) {
+      pill.textContent = bg.active ? 'Tray · Active' : 'Tray · Ready';
+      pill.style.borderColor = bg.active ? 'var(--accent)' : 'var(--line)';
+      pill.style.color = bg.active ? '#fff' : 'var(--mute)';
+    }
+  }
+  const trayChk = $('#set-tray-enabled');
+  const trayNote = $('#set-tray-note');
+  if (trayChk && trayNote) {
+    trayChk.disabled = !bg.tray_supported;
+    if (bg.tray_supported) {
+      trayNote.style.color = 'var(--ok)';
+      trayNote.textContent = bg.tray_enabled
+        ? 'System tray active: closing the window hides it to the tray. Use Show / Open or Quit from the tray menu.'
+        : 'System tray supported on this desktop window.';
+    } else {
+      trayNote.style.color = 'var(--warn)';
+      trayNote.textContent = bg.tray_reason || 'System tray is not supported on this platform.';
+    }
+  }
+  const bgSt = $('#set-bg-status');
+  if (bgSt) {
+    bgSt.textContent = `Background status: ${bg.active ? 'Active — ' + bg.summary : 'Idle'}${bg.deferred_count ? ` (${bg.deferred_count} paused while hidden)` : ''}`;
+  }
+  const errBox = $('#set-bg-errors');
+  if (errBox) {
+    const errs = bg.errors || [];
+    errBox.hidden = !errs.length;
+    if (errs.length) {
+      errBox.innerHTML = `<div class="st-warn" style="border-color:var(--bad)"><b>Recent background errors (${errs.length})</b><br>` +
+        errs.slice(-4).map(e => `<small>[${esc(e.time)}] ${esc(e.message)}</small>`).join('<br>') +
+        `<div style="margin-top:6px"><button class="btn ghost sm" type="button" onclick="clearBgErrors()">Dismiss errors</button></div></div>`;
+    }
+  }
+}
+
+async function clearBgErrors() {
+  try { await post('/api/background/clear_errors'); await poll(); } catch {}
+}
+
+function renderModelsView() {
+  const m = S.models; if (!m) return;
+  const ap = m.active_provider || 'gemini';
+  const info = (m.providers || {})[ap] || {};
+  const kst = (m.keys || {})[ap];
+  const keyText = info.requires_key === false ? 'Not required (local)' : (kst && kst.configured ? `Configured (${kst.masked} via ${kst.source})` : 'Not set');
+  const cs = m.credential_store || {};
+  $('#models-grid').innerHTML = `
+    <div class="card"><h3>Active AI Provider</h3><p>Provider: <b>${esc(info.label || ap)}</b><br>Key: <b>${esc(keyText)}</b><br>Store: ${esc(cs.label || 'Unavailable')}</p><button class="btn ghost sm" type="button" onclick="switchTab('settings')">Configure in Settings</button></div>
+    <div class="card"><h3>Ollama Local AI</h3><p>Status: <b>${m.ollama.running ? 'Running' : 'Not running'}</b><br>Active model: <code>${esc(m.ollama.model)}</code><br>Installed: ${esc((m.ollama.installed || []).join(', ') || 'None detected')}</p></div>
+    <div class="card"><h3>Whisper Speech-to-Text</h3><p>Model: <code>${esc(m.whisper.model)}</code><br>Device: <b>${esc(m.whisper.device)}</b></p></div>
+    <div class="card"><h3>Vision &amp; Rendering</h3><p>YuNet Face Detector: <b>${m.yunet.ready ? 'Ready' : 'Fallback Haar'}</b><br>HyperFrames Studio: <b>${m.hyperframes.ready ? 'Ready' : 'Optional (npm install)'}</b></p></div>
+  `;
+}
+
+function refreshProviderEditor(esArg) {
+  const es = esArg || S?.editable_settings;
+  if (!es) return;
+  const ai = es.ai || {};
+  const prov = $('#set-ai-provider').value || ai.provider || 'gemini';
+  const catalog = ai.providers || {};
+  const info = catalog[prov] || {};
+  const keyInfo = (ai.keys || {})[prov] || {};
+  const cs = ai.credential_store || {};
+
+  $('#set-cred-store').textContent = cs.available
+    ? `Secure credential store: ${cs.label} (keys are never saved in plain text)`
+    : `Credential store notice: ${cs.label || 'Unavailable'}`;
+  $('#set-provider-note').textContent = info.free_tier_note || '';
+
+  const showUrl = !!info.has_base_url;
+  $('#set-ai-url-wrap').hidden = !showUrl;
+  if (prov === 'omniroute') $('#set-ai-url').value = ai.omniroute_url || info.default_url || 'http://localhost:20128/v1';
+  else if (prov === 'ollama') $('#set-ai-url').value = ai.local_url || info.default_url || 'http://localhost:11434';
+  else $('#set-ai-url').value = '';
+
+  const curModel = prov === 'omniroute' ? (ai.omniroute_model || 'auto')
+    : prov === 'groq' ? (ai.groq_model || 'openai/gpt-oss-20b')
+    : prov === 'openrouter' ? (ai.openrouter_model || 'openrouter/free')
+    : prov === 'ollama' ? (ai.local_model || 'qwen2.5:3b')
+    : (ai.model || 'gemini-2.5-flash');
+  $('#set-ai-model').value = curModel;
+
+  const models = providerModelsCache[prov] || info.models || [curModel];
+  const merged = Array.from(new Set([curModel, ...models].filter(Boolean)));
+  const sel = $('#set-ai-model-sel');
+  sel.innerHTML = merged.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+  sel.value = curModel;
+
+  const reqKey = info.requires_key !== false;
+  $('#set-key-row').hidden = !reqKey;
+  if (reqKey) {
+    $('#set-key-status').textContent = keyInfo.configured
+      ? `Stored: ${keyInfo.masked} (${keyInfo.source})`
+      : 'No key stored';
+    $('#set-key-status').style.color = keyInfo.configured ? 'var(--ok)' : 'var(--warn)';
+    $('#b-key-remove').disabled = !keyInfo.configured;
+  }
+}
+
+function populateSettingsForm(es) {
+  $('#set-game').value = es.stream.game || '';
+  $('#set-lang').value = es.stream.language || '';
+  $('#set-handle').value = es.stream.handle || '';
+  $('#set-style').value = es.stream.style_hint || '';
+  $('#set-pre').value = es.clip.pre_seconds ?? 38;
+  $('#set-post').value = es.clip.post_seconds ?? 14;
+  $('#set-shout').value = es.triggers.shout_over_db ?? 10;
+  $('#set-sustain').value = es.triggers.sustain_seconds ?? 2;
+  $('#set-cratio').value = es.triggers.chat_ratio ?? 2.5;
+  $('#set-layout').value = es.layout.style || 'auto';
+  $('#set-enc').value = es.layout.encoder || 'auto';
+  $('#set-hl').value = es.captions.highlight || 'FFDD00';
+
+  const bg = es.background || {};
+  $('#set-tray-enabled').checked = !!bg.tray_enabled;
+  $('#set-bg-jobs').checked = bg.continue_clipping_jobs !== false;
+  $('#set-bg-renders').checked = bg.continue_render_queue !== false;
+  $('#set-bg-uploads').checked = bg.continue_uploads !== false;
+
+  $('#set-ai-enabled').value = es.ai.enabled === false ? 'false' : 'true';
+  $('#set-ai-provider').value = es.ai.provider || 'gemini';
+  $('#set-local-fallback').checked = es.ai.local_enabled !== false;
+  $('#set-lmodel').value = es.ai.local_model || 'qwen2.5:3b';
+  $('#set-minscore').value = es.ai.min_score ?? 6;
+  $('#set-priv').value = es.upload.privacy || 'private';
+  $('#set-voice').value = es.voice.voice || 'en-IN-PrabhatNeural';
+  refreshProviderEditor(es);
+  renderBackgroundStatus();
+}
+
+$('#set-ai-provider').onchange = () => refreshProviderEditor();
+$('#set-ai-model-sel').onchange = () => { $('#set-ai-model').value = $('#set-ai-model-sel').value; };
+
+$('#b-key-save').onclick = async () => {
+  const prov = $('#set-ai-provider').value;
+  const key = $('#set-ai-key').value.trim();
+  const m = $('#set-ai-msg'); m.className = 'jobmsg';
+  if (!key) { m.className = 'jobmsg bad'; m.textContent = 'Enter an API key first.'; return; }
+  m.textContent = 'Saving key to secure credential store...';
+  try {
+    const r = await post('/api/ai/key', {provider: prov, api_key: key});
+    $('#set-ai-key').value = '';
+    if (S?.editable_settings?.ai?.keys) S.editable_settings.ai.keys = r.keys;
+    refreshProviderEditor();
+    m.textContent = `Saved key (${r.key.masked}) securely.`;
+    poll();
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+
+$('#b-key-remove').onclick = async () => {
+  const prov = $('#set-ai-provider').value;
+  const m = $('#set-ai-msg'); m.className = 'jobmsg'; m.textContent = 'Removing key...';
+  try {
+    const r = await post('/api/ai/key/remove', {provider: prov});
+    $('#set-ai-key').value = '';
+    if (S?.editable_settings?.ai?.keys) S.editable_settings.ai.keys = r.keys;
+    refreshProviderEditor();
+    m.textContent = 'API key removed.';
+    poll();
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+
+$('#b-ai-refresh').onclick = async () => {
+  const prov = $('#set-ai-provider').value;
+  const m = $('#set-ai-msg'); m.className = 'jobmsg'; m.textContent = 'Fetching available models...';
+  try {
+    const r = await post('/api/ai/models', {
+      provider: prov, api_key: $('#set-ai-key').value.trim(), base_url: $('#set-ai-url').value.trim(),
+    });
+    providerModelsCache[prov] = r.models || [];
+    refreshProviderEditor();
+    m.textContent = `Loaded ${providerModelsCache[prov].length} model(s) for ${prov}.`;
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+
+$('#b-ai-test').onclick = async () => {
+  const prov = $('#set-ai-provider').value;
+  const m = $('#set-ai-msg'); m.className = 'jobmsg'; m.textContent = 'Testing connection...';
+  try {
+    const r = await post('/api/ai/test', {
+      provider: prov,
+      model: $('#set-ai-model').value.trim(),
+      api_key: $('#set-ai-key').value.trim(),
+      base_url: $('#set-ai-url').value.trim(),
+    });
+    if (r.models && r.models.length) {
+      providerModelsCache[prov] = r.models;
+      refreshProviderEditor();
+    }
+    m.textContent = r.message || 'Connection OK.';
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+
+$('#set-save').onclick = async () => {
+  const m = $('#set-msg'); m.className = 'jobmsg'; m.textContent = 'Saving...';
+  const prov = $('#set-ai-provider').value;
+  const mdl = $('#set-ai-model').value.trim();
+  const url = $('#set-ai-url').value.trim();
+  const aiPayload = {
+    enabled: $('#set-ai-enabled').value === 'true',
+    provider: prov,
+    local_enabled: $('#set-local-fallback').checked,
+    local_model: $('#set-lmodel').value.trim(),
+    min_score: +$('#set-minscore').value,
+  };
+  if (prov === 'omniroute') {
+    if (url) aiPayload.omniroute_url = url;
+    if (mdl) aiPayload.omniroute_model = mdl;
+  } else if (prov === 'groq') {
+    if (mdl) aiPayload.groq_model = mdl;
+  } else if (prov === 'openrouter') {
+    if (mdl) aiPayload.openrouter_model = mdl;
+  } else if (prov === 'ollama') {
+    if (url) aiPayload.local_url = url;
+    if (mdl) { aiPayload.local_model = mdl; $('#set-lmodel').value = mdl; }
+  } else {
+    if (mdl) aiPayload.model = mdl;
+  }
+  const typedKey = $('#set-ai-key').value.trim();
+  if (typedKey) aiPayload.api_key = typedKey;
+
+  try {
+    const res = await post('/api/settings/save', {
+      stream: {game: $('#set-game').value, language: $('#set-lang').value, handle: $('#set-handle').value, style_hint: $('#set-style').value},
+      clip: {pre_seconds: +$('#set-pre').value, post_seconds: +$('#set-post').value},
+      triggers: {shout_over_db: +$('#set-shout').value, sustain_seconds: +$('#set-sustain').value, chat_ratio: +$('#set-cratio').value},
+      layout: {style: $('#set-layout').value, encoder: $('#set-enc').value},
+      captions: {highlight: $('#set-hl').value},
+      ai: aiPayload,
+      background: {
+        tray_enabled: $('#set-tray-enabled').checked,
+        continue_clipping_jobs: $('#set-bg-jobs').checked,
+        continue_render_queue: $('#set-bg-renders').checked,
+        continue_uploads: $('#set-bg-uploads').checked,
+      },
+      upload: {privacy: $('#set-priv').value},
+      voice: {voice: $('#set-voice').value},
+    });
+    $('#set-ai-key').value = '';
+    if (S && res.editable_settings) {
+      S.editable_settings = res.editable_settings;
+      refreshProviderEditor(res.editable_settings);
+    }
+    m.textContent = 'Settings saved (credentials stored securely).';
+    poll();
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+
+// ---- Local Laptop Video Pick, Upload & Drag-and-Drop
+function uploadWithProgress(url, file, kind, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+    xhr.setRequestHeader('X-Kind', kind);
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable && onProgress) onProgress(Math.round(e.loaded / e.total * 100));
+    };
+    xhr.onload = () => {
+      let j = {};
+      try { j = JSON.parse(xhr.responseText || '{}'); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(j);
+      else reject(new Error(j.error || `Upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error('Upload connection failed'));
+    xhr.send(file);
+  });
+}
+
+async function handleJobVideoUpload(file) {
+  if (!file) return;
+  const m = $('#job-msg'), pw = $('#job-prog-wrap'), pb = $('#job-prog-bar');
+  m.className = 'jobmsg'; m.textContent = `Uploading ${file.name}... 0%`;
+  pw.hidden = false; pb.style.width = '0%';
+  try {
+    const r = await uploadWithProgress('/api/job/upload', file, 'video', pct => {
+      pb.style.width = pct + '%';
+      m.textContent = pct < 100 ? `Uploading ${file.name}... ${pct}%` : `Inspecting ${file.name}...`;
+    });
+    $('#job-src').value = r.path || `data/caption_studio/${r.video_id}`;
+    if ($('#job-mode').value === 'live') $('#job-mode').value = 'vod';
+    m.textContent = `Ready: ${r.name} (${Math.round(r.meta?.duration || 0)}s). Click Start Clipping!`;
+  } catch (err) {
+    m.className = 'jobmsg bad'; m.textContent = err.message;
+  } finally {
+    setTimeout(() => { pw.hidden = true; }, 1200);
+  }
+}
+
+$('#job-browse').onclick = async () => {
+  const m = $('#job-msg'); m.className = 'jobmsg';
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.pick_video_file) {
+    const p = await window.pywebview.api.pick_video_file();
+    if (p) {
+      $('#job-src').value = p;
+      if ($('#job-mode').value === 'live') $('#job-mode').value = 'vod';
+      m.textContent = 'Selected local video. Click Start Clipping!';
+    }
+    return;
+  }
+  m.textContent = 'Opening file picker...';
+  try {
+    const r = await post('/api/pick_video');
+    if (r.path) {
+      $('#job-src').value = r.path;
+      if ($('#job-mode').value === 'live') $('#job-mode').value = 'vod';
+      m.textContent = 'Selected local video. Click Start Clipping!';
+    } else {
+      m.textContent = '';
+    }
+  } catch (err) { m.className = 'jobmsg bad'; m.textContent = err.message; }
+};
+
+$('#job-upload-btn').onclick = () => $('#job-file').click();
+$('#job-file').onchange = e => { handleJobVideoUpload(e.target.files[0]); e.target.value = ''; };
+
+const dz = $('#job-dropzone');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+dz.addEventListener('drop', e => {
+  e.preventDefault(); dz.classList.remove('drag');
+  const f = e.dataTransfer?.files?.[0];
+  if (f) handleJobVideoUpload(f);
+});
+
+$('#job-start').onclick = async () => {
+  const m = $('#job-msg'); m.className = 'jobmsg'; m.textContent = 'Starting job...';
+  try {
+    await post('/api/job/start', {
+      source: $('#job-src').value, mode: $('#job-mode').value,
+      game: $('#job-game').value, layout: $('#job-layout').value,
+      top: +$('#job-top').value || 8, options: gatherJobOptions(),
+    });
+    m.textContent = 'Running! Clips will appear in Clip Editor as they finish.';
+    await poll();
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+$('#job-queue-btn').onclick = async () => {
+  const m = $('#job-msg'); m.className = 'jobmsg';
+  try {
+    const r = await post('/api/queue/add', {
+      source: $('#job-src').value, mode: $('#job-mode').value,
+      game: $('#job-game').value, layout: $('#job-layout').value,
+      top: +$('#job-top').value || 8, options: gatherJobOptions(),
+    });
+    m.textContent = r.started ? 'Started immediately!' : 'Added to queue.';
+    await poll();
+  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+$('#job-stop').onclick = async () => {
+  const m = $('#job-msg'); m.className = 'jobmsg'; m.textContent = 'Stopping after queued clips...';
+  try { await post('/api/job/stop'); await poll(); }
+  catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
+};
+
+// ---- Clip Grid & Hype Strip
 function visible(c) {
-  if (filter === 'best') return c.status !== 'rejected' && c.score >= S.min_score && c.status !== 'processing';
+  if (filter === 'best') return c.status !== 'rejected' && c.score >= S.min_score && c.status !== 'processing' && c.status !== 'error';
   if (filter === 'approved') return c.status === 'approved';
   if (filter === 'rejected') return c.status === 'rejected';
+  if (filter === 'joined') return !!c.joined;
+  if (filter === 'failed') return c.status === 'error';
   return true;
 }
 
 function renderGrid() {
   const list = S.clips.filter(visible);
   if (filter === 'best') list.sort((a, b) => b.score - a.score || b.created - a.created);
-  const s = JSON.stringify(list.map(c => [c.id, c.status, c.score, c.title, c.duration, c.layout, c.youtube_url, c.uploading, c.voice_source, c.voice_rev])) + filter;
+  const s = JSON.stringify(list.map(c => [c.id, c.status, c.stage, c.error, c.score, c.title, c.duration, c.layout, c.youtube_url, c.uploading, c.voice_source, c.voice_rev, c.joined, c.broll_rev, c.has_raw, c.has_clip, c.can_remake])) + filter;
   $('#count').textContent = `${list.length} of ${S.clips.length}`;
   if (s === sig) return;
   sig = s;
   if (!list.length) {
     $('#grid').innerHTML = S.clips.length
       ? `<div class="empty"><b>No clips match this filter.</b>Try All clips.</div>`
-      : `<div class="empty"><b>No clips yet.</b>Clips appear here about a minute after a loud moment or a chat spike. You can also press C to clip the last ${S.clipnow_seconds} seconds.</div>`;
+      : `<div class="empty"><b>No clips yet.</b>Start a clipping job on Producer Desk to generate clips.</div>`;
     return;
   }
   $('#grid').innerHTML = list.map(c => {
-    const ready = c.status !== 'processing' && c.status !== 'error';
+    const ready = c.status !== 'processing' && c.status !== 'error' && c.has_clip;
+    const stageLabel = {
+      transcribing: 'Transcribing audio...',
+      analyzing: 'AI scoring & titling...',
+      rendering: 'Rendering video...',
+      queued: 'Waiting in queue...',
+    }[c.stage] || 'Making this clip...';
     const thumb = ready
-      ? `<img loading="lazy" src="/clips/${c.id}/thumb.jpg?v=${Math.round(c.cut_start*10)}${Math.round(c.cut_end*10)}${c.layout}" alt=""><div class="score">${c.score}<small>/10</small></div><div class="bar" style="width:${c.score*10}%"></div>`
-      : `<div class="wait">${c.status === 'error' ? 'This clip failed' : 'Making this clip...'}</div>`;
+      ? `<img loading="lazy" src="/clips/${c.id}/thumb.jpg?v=${Math.round((c.cut_start||0)*10)}${Math.round((c.cut_end||0)*10)}${c.layout}${c.broll_rev||0}" alt=""><div class="score">${c.score}<small>/10</small></div><div class="bar" style="width:${c.score*10}%"></div>`
+      : `<div class="wait">${c.status === 'error' ? 'This clip failed' : stageLabel}</div>`;
     const meta = c.status === 'error' ? `<span class="err">${esc(c.error || 'failed')}</span>` : `${esc(c.at || '')}${c.duration ? ', ' + c.duration + ' s' : ''}`;
-    return `<button class="tile ${c.status}" data-id="${c.id}"><div class="thumb">${thumb}${c.youtube_url?'<span class="badge">On YouTube</span>':c.uploading?'<span class="badge" style="background:var(--warn)">Uploading</span>':c.voice_source?'<span class="badge" style="background:var(--signal)">Voiced</span>':c.status==='approved'?'<span class="badge">Approved</span>':''}</div><div class="t">${esc(c.title)}</div><div class="m">${meta}</div></button>`;
+    const badges = [
+      c.status === 'error' ? '<span class="badge" style="background:var(--bad);color:#fff">Failed</span>' : '',
+      c.joined ? '<span class="badge" style="background:var(--blue);color:#fff">Joined</span>' : '',
+      c.youtube_url ? '<span class="badge">On YouTube</span>' : c.uploading ? '<span class="badge" style="background:var(--warn)">Uploading</span>' : '',
+      c.voice_source ? '<span class="badge" style="background:#8b5cf6;color:#fff">Voiced</span>' : '',
+      c.status === 'approved' ? '<span class="badge">Approved</span>' : '',
+    ].filter(Boolean).join('');
+    const remakeBtn = c.status === 'error'
+      ? (c.can_remake
+          ? `<button class="btn sm tile-remake" type="button" data-remake="${c.id}">Remake clip</button>`
+          : `<div class="m" style="margin-top:4px">Original footage missing</div>`)
+      : '';
+    return `<div class="tile ${c.status}" role="button" tabindex="0" data-id="${c.id}"><div class="thumb">${thumb}<div class="badges">${badges}</div></div><div class="t">${esc(c.title)}</div><div class="m">${meta}</div>${remakeBtn}</div>`;
   }).join('');
 }
 
 function drawHype() {
-  const cv = $('#hype'), dpr = window.devicePixelRatio || 1;
+  const cv = $('#hype'); if (!cv || $('#view-clipper').hidden) return;
+  const dpr = window.devicePixelRatio || 1;
   const W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
   if (cv.width !== W*dpr) { cv.width = W*dpr; cv.height = H*dpr; }
   const g = cv.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H);
   const css = getComputedStyle(document.documentElement), col = n => css.getPropertyValue(n).trim();
   const P = S.hype.points;
-  if (!P.length) { g.fillStyle = col('--mute'); g.font = '14px sans-serif'; g.fillText(S.mode === 'review' ? 'Review only: nothing is being recorded. Start a live run or scan a past stream to see the volume line here.' : 'Waiting for audio...', 8, 24); return; }
+  if (!P.length) { g.fillStyle = col('--mute'); g.font = '13px sans-serif'; g.fillText('Start a live stream or scan a video on Producer Desk to see the audio & chat timeline here.', 8, 24); return; }
   const tEnd = P[P.length-1][0] + 1;
   const span = S.live ? 300 : Math.max(60, tEnd - P[0][0]);
   const t0 = tEnd - span, X = t => (t - t0) / span * W;
   const lo = -60, hi = 0, Y = d => 6 + (hi - d) / (hi - lo) * (H - 34);
-  // chat bars
   const ch = S.hype.chat.filter(c => c[0] + S.hype.bucket >= t0), mx = Math.max(5, ...ch.map(c => c[1]));
-  g.fillStyle = col('--signal'); g.globalAlpha = .28;
+  g.fillStyle = col('--blue'); g.globalAlpha = .28;
   ch.forEach(c => { const h = c[1] / mx * 48, x = X(c[0]), w = Math.max(1, S.hype.bucket / span * W - 1); g.fillRect(x, H - 6 - h, w, h); });
   g.globalAlpha = 1;
-  // baseline and clip line
   const line = (fn, color, dash) => { g.beginPath(); g.setLineDash(dash); g.strokeStyle = color; g.lineWidth = 1.5; let on = false;
     P.forEach(p => { const v = fn(p); if (v == null || p[0] < t0) { on = false; return; } const x = X(p[0]), y = Y(v); on ? g.lineTo(x, y) : g.moveTo(x, y); on = true; }); g.stroke(); g.setLineDash([]); };
   line(p => p[2], col('--mute'), [5,4]);
-  line(p => p[2] == null ? null : p[2] + S.hype.over, col('--signal'), [5,4]);
+  line(p => p[2] == null ? null : p[2] + S.hype.over, col('--blue'), [5,4]);
   line(p => p[1], col('--ink'), []);
-  // moments
-  g.strokeStyle = col('--mark'); g.fillStyle = col('--mark'); g.lineWidth = 3; g.font = '12px sans-serif';
+  g.strokeStyle = col('--accent'); g.fillStyle = col('--accent'); g.lineWidth = 3; g.font = '12px sans-serif';
   S.hype.marks.filter(m => m[0] >= t0).forEach(m => { const x = X(m[0]); g.beginPath(); g.moveTo(x, 4); g.lineTo(x, H - 4); g.stroke(); g.fillText(m[1], Math.min(x + 5, W - 44), 16); });
-  // time axis
   g.fillStyle = col('--mute'); g.font = '12px sans-serif';
   const ticks = S.live ? [0,60,120,180,240,300] : [0,.25,.5,.75,1].map(f => f * span);
   ticks.forEach(s => { const t = S.live ? tEnd - s : t0 + s; const lbl = S.live ? (s ? '-' + s/60 + ' min' : 'now') : Math.floor(t/60) + ':' + String(Math.floor(t%60)).padStart(2,'0');
-    g.textAlign = s === (S.live ? 0 : span) ? 'right' : 'left'; g.fillText(lbl, S.live ? X(t) : X(t), H - 8 - 52); });
+    g.textAlign = s === (S.live ? 0 : span) ? 'right' : 'left'; g.fillText(lbl, X(t), H - 8 - 52); });
   g.textAlign = 'left';
 }
 
-function clipVideoKey(c) { return `${c.cut_start}-${c.cut_end}-${c.layout}-${c.voice_rev || 0}`; }
+// ---- Clip Drawer, B-roll Editor, Hook Card & Join Editor
+function clipVideoKey(c) { return `${c.status}-${c.has_clip ? 1 : 0}-${c.has_raw ? 1 : 0}-${c.cut_start ?? 0}-${c.cut_end ?? 0}-${c.layout}-${c.voice_rev || 0}-${c.broll_rev || 0}`; }
 
-function syncOpenClip() {
-  if (!openId || !S) return;
-  const c = S.clips.find(x => x.id === openId); if (!c) return;
+function renderDrawerBroll() {
+  const c = S?.clips?.find(x => x.id === openId);
+  const rev = c?.broll_rev || 0;
+  $('#d-broll-list').innerHTML = drawerBroll.length ? drawerBroll.map((b, i) => `
+    <div class="broll-item">
+      <img src="${b.image_file ? `/clips/${openId}/broll/${encodeURIComponent(b.image_file)}?v=${rev}` : ''}" alt="">
+      <div>
+        <input type="text" data-bi="${i}" data-bk="keyword" value="${esc(b.keyword || '')}" placeholder="Keyword (e.g. Yoda)" style="width:100%;padding:5px 7px;font-size:12.5px">
+        <div class="st-inline" style="margin-top:4px">
+          <label class="chk" style="font-size:11.5px"><input type="checkbox" data-bi="${i}" data-bk="enabled" ${b.enabled !== false ? 'checked' : ''}> Active</label>
+          <label class="btn ghost sm" style="padding:2px 7px;font-size:11px;cursor:pointer">Image<input type="file" accept="image/*" data-bup="${esc(b.id)}" hidden></label>
+        </div>
+      </div>
+      <input type="number" step="0.1" min="0" data-bi="${i}" data-bk="start" value="${Number(b.start || 0).toFixed(1)}" title="Start (s)" style="padding:5px 6px;font-size:12px">
+      <input type="number" step="0.1" min="0" data-bi="${i}" data-bk="end" value="${Number(b.end || 2.5).toFixed(1)}" title="End (s)" style="padding:5px 6px;font-size:12px">
+      <button class="btn danger sm" type="button" data-bdel="${i}">&times;</button>
+    </div>`).join('') : '<div class="sub">No B-roll inserts on this clip yet. Click + Add B-roll to pop an image over any moment.</div>';
+}
+
+function applyDrawerState(c, forceVideo) {
+  const k = clipVideoKey(c);
+  const rawDur = Number(c.raw_dur || 0);
   const vs = c.voice_source === 'ai' ? 'AI voice added' : c.voice_source === 'mic' ? 'Mic voice added' : 'No voice';
   $('#d-vs').textContent = c.status === 'processing' ? 'Rendering...' : vs;
   $('#b-vclear').disabled = !c.voice_source || !c.has_raw || c.status === 'processing';
   $('#b-vadd').disabled = !c.has_raw || c.status === 'processing';
   if (!mediaRec) $('#b-vrec').disabled = !c.has_raw || c.status === 'processing';
-  const k = clipVideoKey(c);
-  if (c.status !== 'processing' && k !== openVideoKey) {
+
+  $('#d-title').textContent = c.title || 'Clip';
+  $('#d-meta').textContent = `Score ${c.score || 0}/10${c.score_source ? ' (' + c.score_source + ')' : ''}, ${c.at || ''}, found by ${(c.kinds||[]).join(' + ') || 'moment'}`;
+  $('#d-reason').textContent = c.status === 'error' ? (c.error || c.reason || 'This clip failed.') : (c.reason || '');
+  $('#d-raw').textContent = rawDur + ' s';
+
+  const canPlayClip = !!c.has_clip && c.status !== 'processing';
+  const showRemake = c.status === 'error' || !c.has_clip;
+  $('#b-remake').hidden = !showRemake;
+  $('#b-remake').disabled = c.status === 'processing' || !c.can_remake;
+  $('#b-remake').textContent = c.status === 'processing' ? 'Remaking...' : (c.can_remake ? 'Remake clip' : 'Original footage missing');
+
+  $('#b-approve').disabled = !canPlayClip;
+  $('#b-re').disabled = !c.has_raw || c.status === 'processing';
+  $('#b-re').textContent = c.has_raw ? 'Cut again' : 'Original footage was deleted';
+  const up = $('#b-up');
+  up.disabled = !canPlayClip || !!(c.youtube_url || c.uploading);
+  up.textContent = c.youtube_url ? 'Uploaded' : c.uploading ? 'Uploading...' : 'Upload to YouTube';
+  $('#d-yt').innerHTML = c.youtube_url ? `On YouTube: <a href="${esc(c.youtube_url)}" target="_blank" rel="noopener">${esc(c.youtube_url)}</a>` : (c.upload_error ? 'Upload problem: ' + esc(c.upload_error) : '');
+
+  if (forceVideo || (c.status !== 'processing' && k !== openVideoKey)) {
     openVideoKey = k;
     const v = $('#vid');
-    v.src = `/clips/${c.id}/clip.mp4?v=${k}`;
-    v.load();
-    $('#b-dl').href = `/clips/${c.id}/clip.mp4?v=${k}`;
+    const url = c.has_clip ? `/clips/${c.id}/clip.mp4?v=${k}` : (c.has_raw ? `/clips/${c.id}/raw.mp4?v=${k}` : '');
+    if (url) {
+      v.src = url;
+      v.load();
+    } else {
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    }
+    if (c.has_clip) {
+      $('#b-dl').href = `/clips/${c.id}/clip.mp4?v=${k}`;
+      $('#b-dl').setAttribute('download', (c.title || c.id).replace(/[^\w ]+/g, '').trim().replace(/ +/g, '_') + '.mp4');
+      $('#b-dl').style.pointerEvents = '';
+      $('#b-dl').style.opacity = '';
+    } else {
+      $('#b-dl').removeAttribute('href');
+      $('#b-dl').style.pointerEvents = 'none';
+      $('#b-dl').style.opacity = '.45';
+    }
+    $('#d-t').value = c.title || '';
+    $('#d-h').value = (c.hashtags || []).map(h => '#' + String(h).replace(/^#/, '')).join(' ');
+    $('#d-s').value = c.cut_start ?? 0;
+    $('#d-e').value = c.cut_end ?? rawDur;
+    $('#d-l').value = c.layout || 'auto';
   }
 }
 
-// ---- drawer
+function syncOpenClip() {
+  if (!openId || !S) return;
+  const c = S.clips.find(x => x.id === openId); if (!c) return;
+  applyDrawerState(c, false);
+}
+
 function openClip(id) {
   const c = S.clips.find(x => x.id === id); if (!c) return;
   openId = id; $('#msg').textContent = ''; $('#msg').className = '';
-  openVideoKey = clipVideoKey(c);
-  const v = $('#vid'); v.src = `/clips/${id}/clip.mp4?v=${openVideoKey}`;
-  $('#d-title').textContent = c.title;
-  $('#d-meta').textContent = `Score ${c.score}/10 (${c.score_source}), ${c.at || ''}, found by ${(c.kinds||[]).join(' + ')}`;
-  $('#d-reason').textContent = c.reason || '';
-  $('#d-t').value = c.title; $('#d-h').value = (c.hashtags || []).map(h => '#' + String(h).replace(/^#/, '')).join(' ');
-  $('#d-raw').textContent = c.raw_dur + ' s'; $('#d-s').value = c.cut_start; $('#d-e').value = c.cut_end; $('#d-l').value = c.layout;
+  const rawDur = Number(c.raw_dur || 0);
+  $('#d-t').value = c.title || ''; $('#d-h').value = (c.hashtags || []).map(h => '#' + String(h).replace(/^#/, '')).join(' ');
+  $('#d-s').value = c.cut_start ?? 0; $('#d-e').value = c.cut_end ?? rawDur; $('#d-l').value = c.layout || 'auto';
   $('#d-vt').value = c.voice_text || '';
   $('#d-vv').value = c.voice_name || S.voice_default || 'en-IN-PrabhatNeural';
-  syncOpenClip();
-  $('#b-dl').href = `/clips/${id}/clip.mp4?v=${openVideoKey}`; $('#b-dl').setAttribute('download', (c.title || id).replace(/[^\w ]+/g, '').trim().replace(/ +/g, '_') + '.mp4');
-  $('#b-re').disabled = !c.has_raw; $('#b-re').textContent = c.has_raw ? 'Cut again' : 'Original footage was deleted';
-  const up = $('#b-up'); up.disabled = !!(c.youtube_url || c.uploading); up.textContent = c.youtube_url ? 'Uploaded' : c.uploading ? 'Uploading...' : 'Upload to YouTube';
-  $('#d-yt').innerHTML = c.youtube_url ? `On YouTube: <a href="${esc(c.youtube_url)}" target="_blank" rel="noopener">${esc(c.youtube_url)}</a>` : (c.upload_error ? 'Upload problem: ' + esc(c.upload_error) : '');
+  $('#d-hook-on').checked = !!c.hook_title_card;
+  $('#d-hook-txt').value = c.hook_text || c.title || '';
+  const jbox = $('#d-join-box');
+  jbox.hidden = !c.joined && !(c.join_segments && c.join_segments.length);
+  $('#d-join-segs').innerHTML = (c.join_segments || []).map((sg, idx) =>
+    `Part ${idx+1}: source ${sg.src_start}s - ${sg.src_end}s (clip ${sg.out_start}s - ${sg.out_end}s)`
+  ).join(' &rarr; ');
+  drawerBroll = JSON.parse(JSON.stringify(c.broll || []));
+  renderDrawerBroll();
+  applyDrawerState(c, true);
   $('#drawer').classList.add('open'); $('#drawer').setAttribute('aria-hidden', 'false'); $('#close').focus();
 }
+
 function stopRecCleanup() {
   clearInterval(recTimer); recTimer = null;
   if (recStream) { recStream.getTracks().forEach(t => t.stop()); recStream = null; }
@@ -584,19 +1775,80 @@ function closeClip() {
 }
 async function act(fn, ok) { try { await fn(); if (ok) { $('#msg').className = ''; $('#msg').textContent = ok; } await poll(); } catch (e) { $('#msg').className = 'bad'; $('#msg').textContent = e.message; } }
 
-$('#grid').addEventListener('click', e => { const t = e.target.closest('.tile'); if (t) openClip(t.dataset.id); });
+$('#grid').addEventListener('click', async e => {
+  const rm = e.target.closest('[data-remake]');
+  if (rm) {
+    e.stopPropagation();
+    const id = rm.dataset.remake;
+    rm.disabled = true; rm.textContent = 'Queueing...';
+    try { await post(`/api/clip/${id}/remake`); await poll(); }
+    catch (err) { alert(err.message); await poll(); }
+    return;
+  }
+  const t = e.target.closest('.tile');
+  if (t) openClip(t.dataset.id);
+});
+$('#grid').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  if (e.target.closest('[data-remake]')) return;
+  const t = e.target.closest('.tile');
+  if (t) { e.preventDefault(); openClip(t.dataset.id); }
+});
+$('#b-remake-all').onclick = async () => {
+  const b = $('#b-remake-all');
+  b.disabled = true; b.textContent = 'Queueing failed clips...';
+  try { await post('/api/clips/remake_failed'); await poll(); }
+  catch (err) { alert(err.message); await poll(); }
+};
 $('#close').onclick = closeClip;
 $('#drawer').addEventListener('click', e => { if (e.target.id === 'drawer') closeClip(); });
+$('#b-remake').onclick = () => act(() => post(`/api/clip/${openId}/remake`), 'Remaking clip...');
 $('#b-approve').onclick = () => act(() => post(`/api/clip/${openId}/status`, {status:'approved'}), 'Approved.');
 $('#b-reject').onclick = () => act(async () => { await post(`/api/clip/${openId}/status`, {status:'rejected'}); closeClip(); });
-$('#b-up').onclick = () => act(() => post(`/api/clip/${openId}/upload`), 'Upload started. It appears on your channel in a few minutes.');
+$('#b-up').onclick = () => act(() => post(`/api/clip/${openId}/upload`), 'Upload started.');
 $('#b-del').onclick = () => { if (confirm('Delete this clip and its original footage?')) act(async () => { await post(`/api/clip/${openId}/delete`); closeClip(); }); };
-$('#b-re').onclick = () => act(async () => { await post(`/api/clip/${openId}/rerender`, {start:+$('#d-s').value, end:+$('#d-e').value, layout:$('#d-l').value}); closeClip(); });
+$('#b-re').onclick = () => act(async () => { await post(`/api/clip/${openId}/rerender`, {start:+$('#d-s').value, end:+$('#d-e').value, layout:$('#d-l').value}); }, 'Re-rendering clip...');
+$('#b-hook-save').onclick = () => act(() => post(`/api/clip/${openId}/hook`, {hook_title_card: $('#d-hook-on').checked, hook_text: $('#d-hook-txt').value}), 'Updating hook title card...');
+$('#b-join-undo').onclick = () => act(() => post(`/api/clip/${openId}/join`, {undo: true}), 'Undoing join — rendering continuous clip...');
+
+$('#b-broll-add').onclick = () => {
+  drawerBroll.push({id: 'br_' + Date.now(), keyword: 'Highlight', start: 1.0, end: 3.5, image_file: '', enabled: true, regen: true});
+  renderDrawerBroll();
+};
+$('#d-broll-list').addEventListener('change', async e => {
+  const inp = e.target.closest('[data-bi]');
+  if (inp) {
+    const i = +inp.dataset.bi, k = inp.dataset.bk;
+    if (k === 'enabled') drawerBroll[i][k] = inp.checked;
+    else if (k === 'keyword') { drawerBroll[i][k] = inp.value; drawerBroll[i].regen = true; }
+    else drawerBroll[i][k] = parseFloat(inp.value) || 0;
+    return;
+  }
+  const up = e.target.closest('[data-bup]');
+  if (up && e.target.files[0]) {
+    const f = e.target.files[0], bid = up.dataset.bup;
+    await act(async () => {
+      const r = await fetch(`/api/clip/${openId}/broll_upload`, {
+        method: 'POST', headers: {'X-Filename': encodeURIComponent(f.name), 'X-Broll-Id': encodeURIComponent(bid)}, body: f,
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Upload failed');
+    }, 'Custom B-roll image uploaded — re-rendering...');
+  }
+});
+$('#d-broll-list').addEventListener('click', e => {
+  const del = e.target.closest('[data-bdel]');
+  if (!del) return;
+  drawerBroll.splice(+del.dataset.bdel, 1);
+  renderDrawerBroll();
+});
+$('#b-broll-save').onclick = () => act(() => post(`/api/clip/${openId}/broll`, {broll: drawerBroll}), 'Updating B-roll overlays...');
+
 $('#b-vdraft').onclick = () => act(async () => {
   const b = $('#b-vdraft'); b.disabled = true; b.textContent = 'Drafting...';
   try { const r = await post(`/api/clip/${openId}/draft`); $('#d-vt').value = r.text || ''; }
   finally { b.disabled = false; b.textContent = 'Draft line'; }
-}, 'Draft ready — edit it to make it yours, then press Add AI voice.');
+}, 'Draft ready — edit it, then press Add AI voice.');
 $('#b-vadd').onclick = () => act(async () => {
   const b = $('#b-vadd'); b.disabled = true; b.textContent = 'Generating...';
   try { await post(`/api/clip/${openId}/voice`, {text:$('#d-vt').value, voice:$('#d-vv').value}); }
@@ -609,12 +1861,13 @@ $('#b-hfopen').onclick = () => act(async () => {
     const r = await post(`/api/clip/${openId}/hf_preview`);
     if (r.url) window.open(r.url, '_blank', 'noopener');
   } finally { b.disabled = false; b.textContent = 'Open in HyperFrames Studio'; }
-}, 'HyperFrames Studio opened in your browser.');
-$('#b-hfrender').onclick = () => act(() => post(`/api/clip/${openId}/hf_render`), 'HyperFrames render queued — updating clip...');
+}, 'HyperFrames Studio opened.');
+$('#b-hfrender').onclick = () => act(() => post(`/api/clip/${openId}/hf_render`), 'HyperFrames render queued...');
+
 $('#b-vrec').onclick = async () => {
   if (mediaRec && mediaRec.state === 'recording') { mediaRec.stop(); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    $('#msg').className = 'bad'; $('#msg').textContent = 'Microphone access is unavailable in this window (try opening http://127.0.0.1:8770 in Chrome/Edge).'; return;
+    $('#msg').className = 'bad'; $('#msg').textContent = 'Microphone access is unavailable in this window (try opening in Chrome/Edge).'; return;
   }
   const cid = openId;
   try {
@@ -634,46 +1887,19 @@ $('#b-vrec').onclick = async () => {
       rd.readAsDataURL(blob);
     };
     const v = $('#vid'); v.muted = true; v.currentTime = 0; v.play().catch(() => {});
-    mediaRec.start();
-    recSec = 0;
+    mediaRec.start(); recSec = 0;
     const b = $('#b-vrec'); b.classList.add('rec'); b.textContent = 'Stop & apply (0s)';
     recTimer = setInterval(() => { recSec++; b.textContent = `Stop & apply (${recSec}s)`; }, 1000);
-    $('#msg').className = ''; $('#msg').textContent = 'Recording your voice (video is muted to prevent echo). Click Stop & apply when done.';
-  } catch (e) {
-    stopRecCleanup();
-    $('#msg').className = 'bad'; $('#msg').textContent = 'Microphone error: ' + (e.message || e);
-  }
+    $('#msg').className = ''; $('#msg').textContent = 'Recording your voice (video muted). Click Stop & apply when done.';
+  } catch (e) { stopRecCleanup(); $('#msg').className = 'bad'; $('#msg').textContent = 'Microphone error: ' + (e.message || e); }
 };
-document.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { const i = $('#' + b.dataset.copy); try { await navigator.clipboard.writeText(i.value); } catch { i.select(); document.execCommand('copy'); } b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1200); });
+
+$$('[data-copy]').forEach(b => b.onclick = async () => {
+  const i = $('#' + b.dataset.copy);
+  try { await navigator.clipboard.writeText(i.value); } catch { i.select(); document.execCommand('copy'); }
+  b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1200);
+});
 $('#clipnow').onclick = () => post('/api/clipnow').then(poll).catch(e => alert(e.message));
-$('#job-browse').onclick = async () => {
-  if (window.pywebview && window.pywebview.api && window.pywebview.api.pick_video_file) {
-    const p = await window.pywebview.api.pick_video_file();
-    if (p) { $('#job-src').value = p; $('#job-msg').className = 'jobmsg'; $('#job-msg').textContent = ''; }
-  } else {
-    $('#job-msg').className = 'jobmsg';
-    $('#job-msg').textContent = 'File picker works in the StreamClipper desktop window — or paste the full file path here.';
-  }
-};
-$('#job-start').onclick = async () => {
-  const m = $('#job-msg'); m.className = 'jobmsg'; m.textContent = 'Starting job...';
-  try {
-    await post('/api/job/start', {
-      source: $('#job-src').value,
-      mode: $('#job-mode').value,
-      game: $('#job-game').value,
-      layout: $('#job-layout').value,
-      top: +$('#job-top').value || 8,
-    });
-    m.textContent = 'Running! Clips will appear below as they finish.';
-    await poll();
-  } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
-};
-$('#job-stop').onclick = async () => {
-  const m = $('#job-msg'); m.className = 'jobmsg'; m.textContent = 'Stopping after finishing queued clips...';
-  try { await post('/api/job/stop'); await poll(); }
-  catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
-};
 $('#b-dl').onclick = async e => {
   if (window.pywebview && window.pywebview.api && window.pywebview.api.save_clip && openId) {
     e.preventDefault();
@@ -684,7 +1910,12 @@ $('#b-dl').onclick = async e => {
     } catch (err) { $('#msg').className = 'bad'; $('#msg').textContent = err.message || err; }
   }
 };
-$('#filters').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; filter = b.dataset.f; document.querySelectorAll('#filters button').forEach(x => x.setAttribute('aria-pressed', x === b)); sig = ''; renderGrid(); });
+$('#filters').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  filter = b.dataset.f;
+  $$('#filters button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  sig = ''; renderGrid();
+});
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
   if (e.key === 'Escape') closeClip();
@@ -692,33 +1923,18 @@ document.addEventListener('keydown', e => {
 });
 window.addEventListener('resize', () => S && drawHype());
 
-// ---- Tabs & Unified Caption Studio
+// ---- Caption & Voice-Over Studio
 let studioSource = null, studioMeta = null, studioWmId = '', studioRows = [
   {start: 0.0, end: 5.0, text: 'Wait until you see what happens next!'},
   {start: 5.5, end: 11.0, text: 'Nobody expected that clutch move at the end.'}
 ], studioLastExport = null;
 
-function switchTab(tab) {
-  document.querySelectorAll('#main-tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
-  $('#view-clipper').hidden = tab !== 'clipper';
-  $('#view-studio').hidden = tab !== 'studio';
-  if (tab === 'clipper' && S) drawHype();
-}
-$('#main-tabs').addEventListener('click', e => {
-  const b = e.target.closest('button[data-tab]');
-  if (b) switchTab(b.dataset.tab);
-});
-
 function setStudioMsg(txt, isErr = false) {
-  const m = $('#st-msg');
-  m.className = isErr ? 'jobmsg bad' : 'jobmsg';
-  m.textContent = txt || '';
+  const m = $('#st-msg'); m.className = isErr ? 'jobmsg bad' : 'jobmsg'; m.textContent = txt || '';
 }
-
 function renderStudioWarnings(warns) {
   $('#st-warns').innerHTML = (warns || []).map(w => `<div class="st-warn">${esc(w)}</div>`).join('');
 }
-
 function renderStudioRows() {
   $('#st-tbody').innerHTML = studioRows.map((r, i) => `
     <tr>
@@ -726,38 +1942,30 @@ function renderStudioRows() {
       <td><input type="number" step="0.1" min="0" data-ri="${i}" data-rk="start" value="${Number(r.start || 0).toFixed(2)}"></td>
       <td><input type="number" step="0.1" min="0" data-ri="${i}" data-rk="end" value="${Number(r.end || 0).toFixed(2)}"></td>
       <td><input type="text" data-ri="${i}" data-rk="text" value="${esc(r.text || '')}"></td>
-      <td><button type="button" class="btn danger" style="padding:5px 10px" data-rdel="${i}">&times;</button></td>
+      <td><button type="button" class="btn danger sm" data-rdel="${i}">&times;</button></td>
     </tr>`).join('');
 }
-
 async function refreshStudioWarnings() {
   try {
     const r = await post('/api/studio/validate', {rows: studioRows, video_duration: studioMeta ? studioMeta.duration : null});
     renderStudioWarnings(r.warnings);
   } catch {}
 }
-
 $('#st-tbody').addEventListener('change', e => {
-  const inp = e.target.closest('input[data-ri]');
-  if (!inp) return;
+  const inp = e.target.closest('input[data-ri]'); if (!inp) return;
   const idx = +inp.dataset.ri, k = inp.dataset.rk;
   studioRows[idx][k] = k === 'text' ? inp.value : parseFloat(inp.value) || 0;
   refreshStudioWarnings();
 });
 $('#st-tbody').addEventListener('click', e => {
-  const btn = e.target.closest('button[data-rdel]');
-  if (!btn) return;
-  studioRows.splice(+btn.dataset.rdel, 1);
-  renderStudioRows();
-  refreshStudioWarnings();
+  const btn = e.target.closest('button[data-rdel]'); if (!btn) return;
+  studioRows.splice(+btn.dataset.rdel, 1); renderStudioRows(); refreshStudioWarnings();
 });
 $('#st-addrow').onclick = () => {
   const lastEnd = studioRows.length ? Number(studioRows[studioRows.length - 1].end || 0) : 0;
   studioRows.push({start: +(lastEnd + 0.2).toFixed(2), end: +(lastEnd + 3.2).toFixed(2), text: ''});
-  renderStudioRows();
-  refreshStudioWarnings();
+  renderStudioRows(); refreshStudioWarnings();
 };
-
 function syncStudioClipList() {
   if (!S) return;
   const sel = $('#st-clip'), prev = sel.value;
@@ -769,180 +1977,102 @@ function syncStudioClipList() {
     ready.map(c => `<option value="${esc(c.id)}">${esc(c.title || c.id)} (${c.duration || '?'}s)</option>`).join('');
   if (prev) sel.value = prev;
 }
-
 function setStudioVideoMeta(srcObj, name, meta) {
-  studioSource = srcObj;
-  studioMeta = meta;
-  $('#st-metrics').hidden = false;
-  $('#st-m-name').textContent = name;
+  studioSource = srcObj; studioMeta = meta;
+  $('#st-metrics').hidden = false; $('#st-m-name').textContent = name;
   $('#st-m-res').textContent = `${meta.width}x${meta.height}`;
   $('#st-m-dur').textContent = `${Number(meta.duration).toFixed(1)} s`;
   $('#st-m-fps').textContent = `${meta.fps} fps`;
   $('#st-m-aud').textContent = meta.has_audio ? 'Present' : 'Missing (silent)';
   refreshStudioWarnings();
 }
-
 async function uploadStudioRaw(file, kind) {
-  const r = await fetch('/api/studio/upload', {
-    method: 'POST',
-    headers: {'X-Filename': encodeURIComponent(file.name), 'X-Kind': kind},
-    body: file,
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'Upload failed');
-  return j;
+  return uploadWithProgress('/api/studio/upload', file, kind);
 }
-
 $('#st-file').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
   setStudioMsg('Uploading and inspecting video...');
-  try {
-    const r = await uploadStudioRaw(f, 'video');
-    setStudioVideoMeta({video_id: r.video_id}, r.name, r.meta);
-    setStudioMsg('Video loaded.');
-  } catch (err) { setStudioMsg(err.message, true); }
+  try { const r = await uploadStudioRaw(f, 'video'); setStudioVideoMeta({video_id: r.video_id}, r.name, r.meta); setStudioMsg('Video loaded.'); }
+  catch (err) { setStudioMsg(err.message, true); }
 };
-
 $('#st-browse').onclick = async () => {
-  if (!(window.pywebview && window.pywebview.api && window.pywebview.api.pick_video_file)) {
-    setStudioMsg('Use Choose File above in browser, or run StreamClipper.exe for the native picker.', true);
-    return;
+  let p = '';
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.pick_video_file) {
+    p = await window.pywebview.api.pick_video_file();
+  } else {
+    try { const r = await post('/api/pick_video'); p = r.path || ''; } catch (err) { setStudioMsg(err.message, true); return; }
   }
-  const p = await window.pywebview.api.pick_video_file();
   if (!p) return;
   setStudioMsg('Inspecting local video...');
-  try {
-    const r = await post('/api/studio/probe', {path: p});
-    setStudioVideoMeta({path: p}, r.name, r.meta);
-    setStudioMsg('Video loaded.');
-  } catch (err) { setStudioMsg(err.message, true); }
+  try { const r = await post('/api/studio/probe', {path: p}); setStudioVideoMeta({path: p}, r.name, r.meta); setStudioMsg('Video loaded.'); }
+  catch (err) { setStudioMsg(err.message, true); }
 };
-
 async function loadClipIntoStudio(cid) {
   if (!cid) return;
   setStudioMsg('Loading clip into Studio...');
-  try {
-    const r = await post('/api/studio/probe', {clip_id: cid});
-    setStudioVideoMeta({clip_id: cid}, r.name, r.meta);
-    $('#st-clip').value = cid;
-    setStudioMsg('Clip loaded into Studio.');
-  } catch (err) { setStudioMsg(err.message, true); }
+  try { const r = await post('/api/studio/probe', {clip_id: cid}); setStudioVideoMeta({clip_id: cid}, r.name, r.meta); $('#st-clip').value = cid; setStudioMsg('Clip loaded into Studio.'); }
+  catch (err) { setStudioMsg(err.message, true); }
 }
-
 $('#st-loadclip').onclick = () => loadClipIntoStudio($('#st-clip').value);
-$('#b-tostudio').onclick = async () => {
-  const cid = openId;
-  closeClip();
-  switchTab('studio');
-  await loadClipIntoStudio(cid);
-};
-
+$('#b-tostudio').onclick = async () => { const cid = openId; closeClip(); switchTab('studio'); await loadClipIntoStudio(cid); };
 $('#st-wm-img').onchange = async e => {
-  const f = e.target.files[0];
-  if (!f) { studioWmId = ''; return; }
+  const f = e.target.files[0]; if (!f) { studioWmId = ''; return; }
   setStudioMsg('Uploading watermark image...');
-  try {
-    const r = await uploadStudioRaw(f, 'image');
-    studioWmId = r.image_id;
-    setStudioMsg(`Watermark image ready (${r.name}).`);
-  } catch (err) { setStudioMsg(err.message, true); }
+  try { const r = await uploadStudioRaw(f, 'image'); studioWmId = r.image_id; setStudioMsg(`Watermark image ready (${r.name}).`); }
+  catch (err) { setStudioMsg(err.message, true); }
 };
-
 $('#st-ovol').oninput = () => { $('#st-ovol-lbl').textContent = Number($('#st-ovol').value).toFixed(2); };
-
 $('#st-parse').onclick = async () => {
   setStudioMsg('Parsing script...');
   try {
     const r = await post('/api/studio/parse', {script_text: $('#st-script').value, video_duration: studioMeta ? studioMeta.duration : null});
-    if (r.rows && r.rows.length) {
-      studioRows = r.rows;
-      renderStudioRows();
-    }
+    if (r.rows && r.rows.length) { studioRows = r.rows; renderStudioRows(); }
     renderStudioWarnings([...(r.errors || []), ...(r.warnings || [])]);
-    setStudioMsg(r.errors && r.errors.length ? 'Parsed with some line errors (see warnings above).' : `Parsed ${r.rows.length} caption lines.`);
+    setStudioMsg(r.errors && r.errors.length ? 'Parsed with some line errors.' : `Parsed ${r.rows.length} caption lines.`);
   } catch (err) { setStudioMsg(err.message, true); }
 };
-
 $('#st-sample').onclick = async () => {
   try {
     const r = await post('/api/studio/sample', {video_duration: studioMeta ? studioMeta.duration : null});
-    $('#st-script').value = r.script_text || '';
-    studioRows = r.rows || [];
-    renderStudioRows();
-    renderStudioWarnings(r.warnings);
-    setStudioMsg('Loaded sample script.');
+    $('#st-script').value = r.script_text || ''; studioRows = r.rows || []; renderStudioRows(); renderStudioWarnings(r.warnings); setStudioMsg('Loaded sample script.');
   } catch (err) { setStudioMsg(err.message, true); }
 };
-
 $('#st-autoadj').onclick = async () => {
   const b = $('#st-autoadj'); b.disabled = true; b.textContent = 'Adjusting...';
   setStudioMsg('Measuring speech lengths and adjusting timestamps...');
   try {
-    const r = await post('/api/studio/auto_adjust', {
-      rows: studioRows, voice_name: $('#st-vo-name').value, voice_engine: $('#st-vo-eng').value,
-      video_duration: studioMeta ? studioMeta.duration : null,
-    });
-    studioRows = r.rows;
-    renderStudioRows();
-    renderStudioWarnings(r.warnings);
-    setStudioMsg(r.changed ? `Adjusted ${r.changed} line(s) so speech fits naturally!` : 'All lines already fit inside their timestamps.');
+    const r = await post('/api/studio/auto_adjust', {rows: studioRows, voice_name: $('#st-vo-name').value, voice_engine: $('#st-vo-eng').value, video_duration: studioMeta ? studioMeta.duration : null});
+    studioRows = r.rows; renderStudioRows(); renderStudioWarnings(r.warnings);
+    setStudioMsg(r.changed ? `Adjusted ${r.changed} line(s)!` : 'All lines already fit.');
   } catch (err) { setStudioMsg(err.message, true); }
   finally { b.disabled = false; b.textContent = 'Auto-adjust timings'; }
 };
-
 $('#st-shorten').onclick = async () => {
   const b = $('#st-shorten'); b.disabled = true; b.textContent = 'Shortening...';
-  setStudioMsg('Shortening oversized lines with AI to fit locked timestamps...');
+  setStudioMsg('Shortening oversized lines with AI...');
   try {
-    const r = await post('/api/studio/ai_shorten', {
-      rows: studioRows, voice_name: $('#st-vo-name').value, voice_engine: $('#st-vo-eng').value,
-      video_duration: studioMeta ? studioMeta.duration : null,
-    });
-    studioRows = r.rows;
-    renderStudioRows();
-    renderStudioWarnings(r.warnings);
-    setStudioMsg(r.shortened ? `AI shortened ${r.shortened} line(s) to fit!` : 'All lines already fit inside their time slots.');
+    const r = await post('/api/studio/ai_shorten', {rows: studioRows, voice_name: $('#st-vo-name').value, voice_engine: $('#st-vo-eng').value, video_duration: studioMeta ? studioMeta.duration : null});
+    studioRows = r.rows; renderStudioRows(); renderStudioWarnings(r.warnings);
+    setStudioMsg(r.shortened ? `AI shortened ${r.shortened} line(s)!` : 'All lines already fit.');
   } catch (err) { setStudioMsg(err.message, true); }
   finally { b.disabled = false; b.textContent = 'AI shorten to fit'; }
 };
-
 function studioStyleObj() {
   return {
-    font: $('#st-font').value,
-    size: +$('#st-size').value || 58,
-    color: $('#st-color').value,
-    outline_color: $('#st-ocolor').value,
-    outline: +$('#st-outline').value || 0,
-    shadow: +$('#st-shadow').value || 0,
-    bg_box: $('#st-bgbox').checked,
-    position: $('#st-pos').value,
-    animation: $('#st-anim').value,
-    watermark_text: $('#st-wm-txt').value,
-    watermark_corner: $('#st-wm-corner').value,
-    watermark_bg: $('#st-wm-bg').checked,
-    cta_text: $('#st-cta-txt').value,
-    cta_seconds: +$('#st-cta-sec').value || 0,
+    font: $('#st-font').value, size: +$('#st-size').value || 58, color: $('#st-color').value, outline_color: $('#st-ocolor').value,
+    outline: +$('#st-outline').value || 0, shadow: +$('#st-shadow').value || 0, bg_box: $('#st-bgbox').checked,
+    position: $('#st-pos').value, animation: $('#st-anim').value, watermark_text: $('#st-wm-txt').value,
+    watermark_corner: $('#st-wm-corner').value, watermark_bg: $('#st-wm-bg').checked, cta_text: $('#st-cta-txt').value, cta_seconds: +$('#st-cta-sec').value || 0,
   };
 }
-
 $('#st-saveproj').onclick = () => {
   const blob = new Blob([JSON.stringify({
-    script_text: $('#st-script').value,
-    rows: studioRows,
-    style: studioStyleObj(),
-    crf: +$('#st-crf').value || 19,
-    enable_voiceover: $('#st-vo-en').checked,
-    voice_engine: $('#st-vo-eng').value,
-    voice_name: $('#st-vo-name').value,
-    orig_volume: +$('#st-ovol').value,
+    script_text: $('#st-script').value, rows: studioRows, style: studioStyleObj(), crf: +$('#st-crf').value || 19,
+    enable_voiceover: $('#st-vo-en').checked, voice_engine: $('#st-vo-eng').value, voice_name: $('#st-vo-name').value, orig_volume: +$('#st-ovol').value,
   }, null, 2)], {type: 'application/json'});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'caption_project.json';
-  a.click();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'caption_project.json'; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
-
 $('#st-loadproj').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
   const rd = new FileReader();
@@ -952,89 +2082,56 @@ $('#st-loadproj').onchange = e => {
       if (p.script_text !== undefined) $('#st-script').value = p.script_text;
       if (Array.isArray(p.rows)) { studioRows = p.rows; renderStudioRows(); }
       const st = p.style || {};
-      if (st.font) $('#st-font').value = st.font;
-      if (st.size) $('#st-size').value = st.size;
-      if (st.color) $('#st-color').value = st.color;
-      if (st.outline_color) $('#st-ocolor').value = st.outline_color;
-      if (st.outline !== undefined) $('#st-outline').value = st.outline;
-      if (st.shadow !== undefined) $('#st-shadow').value = st.shadow;
-      if (st.bg_box !== undefined) $('#st-bgbox').checked = !!st.bg_box;
-      if (st.position) $('#st-pos').value = st.position;
-      if (st.animation) $('#st-anim').value = st.animation;
-      if (st.watermark_text !== undefined) $('#st-wm-txt').value = st.watermark_text;
-      if (st.watermark_corner) $('#st-wm-corner').value = st.watermark_corner;
-      if (st.watermark_bg !== undefined) $('#st-wm-bg').checked = !!st.watermark_bg;
-      if (st.cta_text !== undefined) $('#st-cta-txt').value = st.cta_text;
-      if (st.cta_seconds !== undefined) $('#st-cta-sec').value = st.cta_seconds;
-      if (p.crf) $('#st-crf').value = p.crf;
-      if (p.enable_voiceover !== undefined) $('#st-vo-en').checked = !!p.enable_voiceover;
-      if (p.voice_engine) $('#st-vo-eng').value = p.voice_engine;
-      if (p.voice_name) $('#st-vo-name').value = p.voice_name;
+      if (st.font) $('#st-font').value = st.font; if (st.size) $('#st-size').value = st.size;
+      if (st.color) $('#st-color').value = st.color; if (st.outline_color) $('#st-ocolor').value = st.outline_color;
+      if (st.outline !== undefined) $('#st-outline').value = st.outline; if (st.shadow !== undefined) $('#st-shadow').value = st.shadow;
+      if (st.bg_box !== undefined) $('#st-bgbox').checked = !!st.bg_box; if (st.position) $('#st-pos').value = st.position;
+      if (st.animation) $('#st-anim').value = st.animation; if (st.watermark_text !== undefined) $('#st-wm-txt').value = st.watermark_text;
+      if (st.watermark_corner) $('#st-wm-corner').value = st.watermark_corner; if (st.watermark_bg !== undefined) $('#st-wm-bg').checked = !!st.watermark_bg;
+      if (st.cta_text !== undefined) $('#st-cta-txt').value = st.cta_text; if (st.cta_seconds !== undefined) $('#st-cta-sec').value = st.cta_seconds;
+      if (p.crf) $('#st-crf').value = p.crf; if (p.enable_voiceover !== undefined) $('#st-vo-en').checked = !!p.enable_voiceover;
+      if (p.voice_engine) $('#st-vo-eng').value = p.voice_engine; if (p.voice_name) $('#st-vo-name').value = p.voice_name;
       if (p.orig_volume !== undefined) { $('#st-ovol').value = p.orig_volume; $('#st-ovol-lbl').textContent = Number(p.orig_volume).toFixed(2); }
-      refreshStudioWarnings();
-      setStudioMsg('Project loaded.');
+      refreshStudioWarnings(); setStudioMsg('Project loaded.');
     } catch (err) { setStudioMsg('Invalid project JSON: ' + err.message, true); }
   };
   rd.readAsText(f);
 };
-
 async function runStudioRender(preview) {
   if (!studioSource) { setStudioMsg('Load or upload a video in Step 1 first.', true); return; }
   const btn = preview ? $('#st-prev-btn') : $('#st-exp-btn');
   const origTxt = btn.textContent;
   btn.disabled = true; btn.textContent = preview ? 'Rendering preview...' : 'Exporting MP4 + SRT...';
-  setStudioMsg(preview ? 'Rendering 5-10s preview...' : 'Rendering full video (preserving original resolution & FPS)...');
+  setStudioMsg(preview ? 'Rendering 5-10s preview...' : 'Rendering full video...');
   try {
     const r = await post('/api/studio/render', {
-      ...studioSource,
-      rows: studioRows,
-      style: studioStyleObj(),
-      crf: +$('#st-crf').value || 19,
-      enable_voiceover: $('#st-vo-en').checked,
-      voice_name: $('#st-vo-name').value,
-      voice_engine: $('#st-vo-eng').value,
-      orig_volume: +$('#st-ovol').value,
-      watermark_image_id: studioWmId,
-      watermark_opacity: +$('#st-wm-op').value || 0.95,
-      watermark_scale_pct: +$('#st-wm-scale').value || 18,
-      preview,
-      preview_start: +$('#st-pstart').value || 0,
-      preview_duration: +$('#st-plen').value || 7,
+      ...studioSource, rows: studioRows, style: studioStyleObj(), crf: +$('#st-crf').value || 19,
+      enable_voiceover: $('#st-vo-en').checked, voice_name: $('#st-vo-name').value, voice_engine: $('#st-vo-eng').value,
+      orig_volume: +$('#st-ovol').value, watermark_image_id: studioWmId,
+      watermark_opacity: +$('#st-wm-op').value || 0.95, watermark_scale_pct: +$('#st-wm-scale').value || 18,
+      preview, preview_start: +$('#st-pstart').value || 0, preview_duration: +$('#st-plen').value || 7,
     });
     if (preview) {
-      $('#st-prev-wrap').hidden = false;
-      $('#st-prev-vid').src = r.video_url;
-      $('#st-prev-vid').load();
-      setStudioMsg('Preview ready!');
+      $('#st-prev-wrap').hidden = false; $('#st-prev-vid').src = r.video_url; $('#st-prev-vid').load(); setStudioMsg('Preview ready!');
     } else {
       studioLastExport = r;
-      $('#st-exp-wrap').hidden = false;
-      $('#st-exp-vid').src = r.video_url;
-      $('#st-exp-vid').load();
-      $('#st-dl-mp4').href = r.download_url;
-      $('#st-dl-mp4').setAttribute('download', r.filename);
-      $('#st-dl-srt').href = r.srt_url;
-      $('#st-dl-srt').setAttribute('download', r.srt_filename);
+      $('#st-exp-wrap').hidden = false; $('#st-exp-vid').src = r.video_url; $('#st-exp-vid').load();
+      $('#st-dl-mp4').href = r.download_url; $('#st-dl-mp4').setAttribute('download', r.filename);
+      $('#st-dl-srt').href = r.srt_url; $('#st-dl-srt').setAttribute('download', r.srt_filename);
       setStudioMsg('Export complete!');
     }
   } catch (err) { setStudioMsg(err.message, true); }
   finally { btn.disabled = false; btn.textContent = origTxt; }
 }
-
 $('#st-prev-btn').onclick = () => runStudioRender(true);
 $('#st-exp-btn').onclick = () => runStudioRender(false);
-
 function wireStudioDownload(el, getName, getUrl) {
   el.onclick = async e => {
     if (!(window.pywebview && window.pywebview.api && window.pywebview.api.save_studio_file)) return;
-    const url = getUrl();
-    if (!url) return;
-    e.preventDefault();
-    const parts = url.split('?')[0].split('/');
-    try {
-      const dest = await window.pywebview.api.save_studio_file(parts[2], getName());
-      if (dest) setStudioMsg('Saved to ' + dest);
-    } catch (err) { setStudioMsg(err.message || err, true); }
+    const url = getUrl(); if (!url) return;
+    e.preventDefault(); const parts = url.split('?')[0].split('/');
+    try { const dest = await window.pywebview.api.save_studio_file(parts[2], getName()); if (dest) setStudioMsg('Saved to ' + dest); }
+    catch (err) { setStudioMsg(err.message || err, true); }
   };
 }
 wireStudioDownload($('#st-dl-mp4'), () => studioLastExport.filename, () => studioLastExport && studioLastExport.video_url);

@@ -87,32 +87,86 @@ def detect_clip_layout(raw_path: Path, cs: float, ce: float) -> dict:
     if len(best) < max(2, int(0.3 * valid_frames)):
         return {"layout": "blur"}
 
+    def _box_for(cluster):
+        ccx = float(np.median([f["cx"] for f in cluster]))
+        ccy = float(np.median([f["cy"] for f in cluster]))
+        cfw = float(np.median([f["fw"] for f in cluster]))
+        bw = min(1.0, max(0.24, cfw * 2.6))
+        bh = min(1.0, max(0.24, bw * (w / max(1, h)) * (960 / 1080)))
+        rx = max(0.0, min(1.0 - bw, ccx - bw / 2))
+        ry = max(0.0, min(1.0 - bh, ccy - bh * 0.42))
+        return [round(rx, 3), round(ry, 3), round(bw, 3), round(bh, 3)]
+
     cx = float(np.median([f["cx"] for f in best]))
     cy = float(np.median([f["cy"] for f in best]))
     fw = float(np.median([f["fw"] for f in best]))
     area = float(np.median([f["rel_area"] for f in best]))
+
+    # Multi-speaker cluster info for podcast / multi-cam
+    strong_clusters = sorted([c for c in clusters if len(c) >= max(2, int(0.2 * valid_frames))], key=len, reverse=True)
+    second_box = _box_for(strong_clusters[1]) if len(strong_clusters) >= 2 else None
+
     if area >= 0.045:
-        return {"layout": "crop", "mean_x": cx}
+        return {"layout": "crop", "mean_x": cx, "face_region": _box_for(best), "second_face_region": second_box}
 
-    box_w = min(1.0, max(0.24, fw * 2.6))
-    box_h = min(1.0, max(0.24, box_w * (w / max(1, h)) * (960 / 1080)))
-    rx = max(0.0, min(1.0 - box_w, cx - box_w / 2))
-    ry = max(0.0, min(1.0 - box_h, cy - box_h * 0.42))
-    return {"layout": "split", "face_region": [round(rx, 3), round(ry, 3), round(box_w, 3), round(box_h, 3)]}
+    return {"layout": "split", "mean_x": cx, "face_region": _box_for(best), "second_face_region": second_box}
 
 
-def resolve_layout(cfg, layout: str, raw_path: Path | None = None, cs: float = 0.0, ce: float = 0.0) -> tuple[str, dict]:
+def resolve_layout(cfg, layout: str, raw_path: Path | None = None, cs: float = 0.0, ce: float = 0.0, video_type: str = "auto") -> tuple[str, dict]:
+    vtype = (video_type or "auto").lower()
+    if layout == "longform":
+        return "longform", {}
+    if layout == "vertical":
+        return "vertical", {}
     if layout == "auto":
         if raw_path and raw_path.exists():
+            w, h = probe_size(raw_path)
+            if h > w * 1.1:
+                return "vertical", {}
             info = detect_clip_layout(raw_path, cs, ce)
+            if vtype == "talking_head":
+                return "crop", info
+            if vtype == "podcast":
+                if info.get("second_face_region"):
+                    return "podcast", info
+                return ("crop" if info.get("mean_x") is not None else "blur"), info
+            if vtype in ("webinar", "product_demo"):
+                return ("webinar" if info.get("face_region") else "blur"), info
+            if vtype == "sports":
+                return "blur", info
             return info["layout"], info
         return "blur", {}
+    if layout in ("podcast", "webinar", "product_demo", "talking_head"):
+        info = detect_clip_layout(raw_path, cs, ce) if (raw_path and raw_path.exists()) else {}
+        if layout == "talking_head":
+            return "crop", info
+        if layout == "product_demo":
+            return ("webinar" if info.get("face_region") else "blur"), info
+        return layout, info
     return layout, {}
 
 
-def layout_filter(cfg, layout: str, info: dict | None = None) -> str:
-    fps = "fps=30,subtitles=subs.ass[v]"
+def layout_filter(cfg, layout: str, info: dict | None = None, out_label: str = "v") -> str:
+    fps = f"fps=30,subtitles=subs.ass[{out_label}]"
     info = info or {}
+    if layout == "longform":
+        return (f"[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+                f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,{fps}")
+    if layout == "vertical":
+        return f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,{fps}"
+    if layout == "podcast" and info.get("face_region") and info.get("second_face_region"):
+        f1 = info["face_region"]
+        f2 = info["second_face_region"]
+        return (f"[0:v]split=2[a][b];"
+                f"[a]crop=iw*{f1[2]}:ih*{f1[3]}:iw*{f1[0]}:ih*{f1[1]},scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[top];"
+                f"[b]crop=iw*{f2[2]}:ih*{f2[3]}:iw*{f2[0]}:ih*{f2[1]},scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bot];"
+                f"[top][bot]vstack,{fps}")
+    if layout == "webinar" and info.get("face_region"):
+        f = info["face_region"]
+        return (f"[0:v]split=2[a][b];"
+                f"[a]scale=1080:1120:force_original_aspect_ratio=decrease,pad=1080:1120:(ow-iw)/2:(oh-ih)/2:#0c121e[top];"
+                f"[b]crop=iw*{f[2]}:ih*{f[3]}:iw*{f[0]}:ih*{f[1]},scale=1080:800:force_original_aspect_ratio=increase,crop=1080:800[bot];"
+                f"[top][bot]vstack,{fps}")
     if layout == "split":
         g = cfg.layout.game_region
         f = info.get("face_region") or cfg.layout.face_region
@@ -131,3 +185,22 @@ def layout_filter(cfg, layout: str, info: dict | None = None) -> str:
             "[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=6:2,scale=1080:1920[b];"
             "[fg]scale=1080:-2[f];"
             f"[b][f]overlay=(W-w)/2:(H-h)/2,{fps}")
+
+
+def append_broll_overlays(fc: str, broll_items: list[dict], start_input_idx: int, is_longform: bool = False) -> str:
+    """Chain timed B-roll PNG overlays onto [vbase] -> [v]."""
+    if not broll_items:
+        return fc
+    cur = "vbase"
+    max_w = 420 if is_longform else 460
+    y_expr = "H*0.10" if is_longform else "H*0.14"
+    parts = [fc]
+    for i, b in enumerate(broll_items):
+        in_idx = start_input_idx + i
+        s = max(0.0, float(b.get("start") or 0.0))
+        e = max(s + 0.3, float(b.get("end") or (s + 2.5)))
+        nxt = "v" if i == len(broll_items) - 1 else f"vb{i}"
+        parts.append(f"[{in_idx}:v]scale='min({max_w},iw)':-1[br{i}]")
+        parts.append(f"[{cur}][br{i}]overlay=(W-w)/2:{y_expr}:enable='between(t,{s:.2f},{e:.2f})'[{nxt}]")
+        cur = nxt
+    return ";".join(parts)

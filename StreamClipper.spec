@@ -10,6 +10,8 @@ hiddenimports = [
     "stream_clipper.captions",
     "stream_clipper.cli",
     "stream_clipper.config",
+    "stream_clipper.credentials",
+    "stream_clipper.features",
     "stream_clipper.hinglish",
     "stream_clipper.hyperframes",
     "stream_clipper.media",
@@ -21,6 +23,7 @@ hiddenimports = [
     "stream_clipper.studio_api",
     "stream_clipper.studio_render",
     "stream_clipper.subtitles_ass",
+    "stream_clipper.tray",
     "stream_clipper.triggers",
     "stream_clipper.voice",
     "stream_clipper.youtube",
@@ -36,9 +39,14 @@ hiddenimports = [
     "clr_loader",
     "edge_tts",
     "aiohttp",
+    "PIL",
+    "pystray",
+    "pystray._win32",
+    "keyring",
+    "keyring.backends.Windows",
 ]
 
-for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "av", "yt_dlp", "chat_downloader", "webview", "pythonnet", "clr_loader", "certifi", "edge_tts", "aiohttp", "cv2"):
+for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "av", "yt_dlp", "chat_downloader", "webview", "pythonnet", "clr_loader", "certifi", "edge_tts", "aiohttp", "cv2", "PIL", "pystray", "keyring"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

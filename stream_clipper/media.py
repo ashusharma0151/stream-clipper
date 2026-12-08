@@ -153,6 +153,44 @@ class FileSource:
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k", out])
         return a2, b2
 
+    def extract_segments(self, segments: list[tuple[float, float]], out: Path) -> tuple[float, float, list[dict]]:
+        """Extract and concatenate multiple [start, end] segments seamlessly into one raw file."""
+        clean = [(max(0.0, float(s)), min(self.duration, float(e))) for s, e in segments]
+        clean = [(s, e) for s, e in clean if e - s >= 1.0]
+        if not clean:
+            raise RuntimeError("no valid segments to join")
+        if len(clean) == 1:
+            a2, b2 = self.extract(clean[0][0], clean[0][1], out)
+            return a2, b2, [{"src_start": round(a2, 2), "src_end": round(b2, 2), "out_start": 0.0, "out_end": round(b2 - a2, 2)}]
+        part_files = []
+        seg_meta = []
+        cur = 0.0
+        has_aud = has_audio(self.path)
+        try:
+            for idx, (s, e) in enumerate(clean):
+                pf = out.with_name(f"{out.stem}_part{idx}.mp4")
+                cmd = [FFMPEG, "-y", "-v", "error", "-ss", f"{s:.3f}", "-i", self.path, "-t", f"{e - s:.3f}",
+                       "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", "30", "-pix_fmt", "yuv420p"]
+                if has_aud:
+                    cmd += ["-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2"]
+                else:
+                    cmd += ["-an"]
+                cmd.append(pf)
+                run(cmd)
+                part_files.append(pf)
+                dur = max(0.5, probe_duration(pf) or (e - s))
+                seg_meta.append({"src_start": round(s, 2), "src_end": round(e, 2),
+                                 "out_start": round(cur, 2), "out_end": round(cur + dur, 2)})
+                cur += dur
+            lst = out.with_suffix(".join.txt")
+            lst.write_text("\n".join(concat_quote(p) for p in part_files), encoding="utf-8")
+            run([FFMPEG, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out])
+            lst.unlink(missing_ok=True)
+            return clean[0][0], clean[-1][1], seg_meta
+        finally:
+            for pf in part_files:
+                pf.unlink(missing_ok=True)
+
 
 def _ytdlp_cmd() -> list[str]:
     if getattr(sys, "frozen", False):

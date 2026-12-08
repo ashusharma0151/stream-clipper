@@ -168,7 +168,7 @@ def auto_adjust_timings(
 def _rewrite_shorter_line(text: str, target_words: int, cfg) -> str:
     """Use Gemini or local Ollama (qwen2.5:3b) to tighten a line to <= target_words."""
     import os
-    from .ai import ollama_chat_json, parse_ai_json
+    from .ai import ai_text_json
     from .hinglish import has_devanagari, transliterate_to_hinglish
 
     lang = getattr(cfg.stream, "language", "hinglish")
@@ -177,28 +177,15 @@ def _rewrite_shorter_line(text: str, target_words: int, cfg) -> str:
         f"Keep the exact meaning, punchy tone, and language/script ({lang}). Return JSON only: {{\"text\": \"shortened line\"}}\n\n"
         f"Line: {text}"
     )
-    if cfg.ai.enabled and os.environ.get("GEMINI_API_KEY"):
-        try:
-            from google import genai
-            from google.genai import types
-            client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-            r = client.models.generate_content(
-                model=cfg.ai.model, contents=[prompt],
-                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.3),
-            )
-            out = str(parse_ai_json(r.text).get("text") or "").strip()
-            if out:
-                return transliterate_to_hinglish(out) if lang.lower() == "hinglish" and has_devanagari(out) else out
-        except Exception:
-            pass
-
-    if cfg.ai.enabled and cfg.ai.local_enabled:
-        res = ollama_chat_json(cfg, prompt)
+    try:
+        res, _ = ai_text_json(cfg, prompt, temperature=0.3)
         out = str(res.get("text") or "").strip()
         if out:
             return transliterate_to_hinglish(out) if lang.lower() == "hinglish" and has_devanagari(out) else out
+    except Exception:
+        pass
 
-    raise RuntimeError("No AI model available (add GEMINI_API_KEY in .env or make sure Ollama is running).")
+    raise RuntimeError("No AI provider available (configure an AI provider key in Settings or make sure Ollama is running).")
 
 
 def ai_shorten_rows_to_fit(

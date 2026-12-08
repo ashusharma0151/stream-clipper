@@ -13,6 +13,7 @@ def main():
         sys.exit(yt_dlp.main(sys.argv[2:]))
 
     import clipper
+    from stream_clipper.tray import TrayController, tray_capabilities
 
     if len(sys.argv) > 1 and sys.argv[1] in ("live", "vod", "serve", "doctor", "snapshot"):
         return clipper.main()
@@ -60,6 +61,7 @@ def main():
         _wv_util.interop_dll_path = _safe_interop
 
         window_holder: list = []
+        quitting = {"flag": False}
 
         class DesktopApi:
             def pick_video_file(self) -> str:
@@ -123,9 +125,79 @@ def main():
         )
         window_holder.append(win)
 
-        def on_closing():
+        caps = tray_capabilities(desktop_window=True)
+        tray: TrayController | None = None
+
+        def show_window():
+            app.set_window_hidden(False)
+            try:
+                win.restore()
+            except Exception:
+                pass
+            try:
+                win.show()
+            except Exception:
+                pass
+            if tray is not None:
+                tray.refresh_now()
+
+        def stop_tasks_from_tray():
             app.stop_job()
-            srv.shutdown()
+            if tray is not None:
+                tray.refresh_now()
+
+        def quit_from_tray():
+            quitting["flag"] = True
+            app.shutdown()
+            if tray is not None:
+                tray.stop()
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        if caps["supported"]:
+            tray = TrayController(
+                on_show=show_window,
+                on_stop_tasks=stop_tasks_from_tray,
+                on_quit=quit_from_tray,
+                get_status=app.background_status,
+            )
+            if tray.start():
+                app.tray_supported = True
+                app.tray_reason = ""
+            else:
+                app.tray_supported = False
+                app.tray_reason = "Could not start system tray icon on this platform."
+        else:
+            app.tray_supported = False
+            app.tray_reason = caps["reason"]
+
+        def on_closing():
+            bg = getattr(app.cfg, "background", None)
+            want_tray = bool(getattr(bg, "tray_enabled", False))
+            if not quitting["flag"] and want_tray and tray is not None and tray.running:
+                app.set_window_hidden(True)
+                try:
+                    win.hide()
+                except Exception:
+                    return True
+                tray.refresh_now()
+                clipper.log("window hidden to system tray (background mode active)")
+                return False
+            quitting["flag"] = True
+            app.shutdown()
+            if tray is not None:
+                tray.stop()
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            return True
 
         win.events.closing += on_closing
         webview.start()
@@ -134,6 +206,8 @@ def main():
         import time
         import traceback
         import webbrowser
+        app.tray_supported = False
+        app.tray_reason = "System tray mode requires the desktop window (currently running in browser fallback mode)."
         err_log = clipper.DATA / "gui_error.log"
         try:
             err_log.write_text(traceback.format_exc(), encoding="utf-8")
@@ -147,7 +221,7 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
-            app.stop_job()
+            app.shutdown()
             srv.shutdown()
 
 

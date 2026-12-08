@@ -26,6 +26,50 @@ def _studio_dir() -> Path:
     return STUDIO_DIR
 
 
+def save_uploaded_stream(rfile, length: int, filename: str, kind: str) -> dict:
+    """Stream an uploaded video or image directly to disk in 1MB chunks without buffering in RAM."""
+    if length <= 0:
+        raise ValueError("uploaded file is empty")
+    kind = "image" if kind == "image" else "video"
+    orig_name = Path(filename or ("image.png" if kind == "image" else "video.mp4")).name
+    ext = Path(orig_name).suffix.lower()
+    if kind == "video" and ext not in (".mp4", ".mov", ".mkv", ".webm", ".ts", ".flv", ".avi", ".m4v"):
+        ext = ".mp4"
+    elif kind == "image" and ext not in (".png", ".jpg", ".jpeg", ".webp"):
+        ext = ".png"
+    prefix = "wm" if kind == "image" else "src"
+    tmp = _studio_dir() / f".tmp_{prefix}_{int(time.time() * 1000)}{ext}"
+    h = hashlib.sha1()
+    left = length
+    bytes_written = 0
+    try:
+        with open(tmp, "wb") as fh:
+            while left > 0:
+                chunk = rfile.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                fh.write(chunk)
+                if bytes_written < 65536:
+                    h.update(chunk[:max(0, 65536 - bytes_written)])
+                bytes_written += len(chunk)
+                left -= len(chunk)
+        if bytes_written == 0:
+            raise ValueError("uploaded file is empty")
+        h.update(str(bytes_written).encode())
+        dest = _studio_dir() / f"{prefix}_{h.hexdigest()[:10]}{ext}"
+        if dest.exists():
+            tmp.unlink(missing_ok=True)
+        else:
+            tmp.replace(dest)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    if kind == "image":
+        return {"ok": True, "image_id": dest.name, "name": orig_name, "path": str(dest.resolve())}
+    meta = probe_video(dest)
+    return {"ok": True, "video_id": dest.name, "name": orig_name, "path": str(dest.resolve()), "meta": meta}
+
+
 def save_uploaded_file(data: bytes, filename: str, kind: str) -> dict:
     """Save an uploaded video or watermark image into STUDIO_DIR and return metadata."""
     if not data:

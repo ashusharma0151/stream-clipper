@@ -121,8 +121,9 @@ def cmd_doctor(args, cfg):
     except Exception:
         line(True, "YouTube libraries", "not installed (only needed for the optional Upload button): pip install google-api-python-client google-auth-oauthlib")
     line(True, "YouTube sign-in", "signed in" if TOKEN_FILE.exists() else "not signed in (optional, only for the Upload button)")
-    key = os.environ.get("GEMINI_API_KEY")
-    line(bool(key) or not cfg.ai.enabled, "Gemini key", "found in .env" if key else "missing: add GEMINI_API_KEY=... to .env (https://aistudio.google.com/apikey). Without it a built-in score is used")
+    from .credentials import get_api_key
+    key = get_api_key("gemini")
+    line(bool(key) or not cfg.ai.enabled, "Gemini key", "configured" if key else "missing: set your key in Settings (or https://aistudio.google.com/apikey). Without it a local/built-in score is used")
     if cfg.ai.local_enabled:
         try:
             import urllib.request

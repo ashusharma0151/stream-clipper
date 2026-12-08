@@ -1,6 +1,7 @@
 """Clip rendering pipeline and App job coordinator."""
 from __future__ import annotations
 
+import collections
 import json
 import os
 import queue
@@ -10,35 +11,63 @@ import threading
 import time
 from pathlib import Path
 
-from .ai import apply_ai_words, gemini_analyze, heuristic, local_analyze, transcribe
+from .ai import analyze_clip_ai, heuristic_extras, review_join_pair, transcribe
 from .captions import build_ass, snap_point
-from .config import BUF_DIR, CLIPS_DIR
+from .config import BASE, BUF_DIR, CLIPS_DIR
+from .features import record_processed, resolve_broll_image
 from .hyperframes import preview_hyperframes, render_hyperframes
-from .media import FFMPEG, FileSource, LiveSource, Recorder, audio_chunks, db_per_second, download_vod, has_audio, live_status, pick_encoder, run
-from .reframe import layout_filter, resolve_layout
+from .media import FFMPEG, FileSource, LiveSource, Recorder, audio_chunks, db_per_second, download_vod, has_audio, live_status, pick_encoder, probe_duration, run
+from .reframe import append_broll_overlays, layout_filter, resolve_layout
 from .state import STATE, lamp, log, now_rel
 from .triggers import AudioTrigger, ChatTrigger, chat_live_loop, chat_ticker, chat_vod_times
 from .voice import build_voice_audio_filter, draft_commentary, save_mic_voiceover, synth_voiceover
 from .youtube import youtube_upload
 
 
-def render_clip(cfg, d: Path, words: list[dict], cs: float, ce: float, layout: str) -> str:
-    eff_layout, layout_info = resolve_layout(cfg, layout, d / "raw.mp4", cs, ce)
-    (d / "subs.ass").write_text(build_ass(cfg, words, cs, ce, eff_layout), encoding="utf-8")
+def _clip_window(cfg, options: dict | None) -> tuple[float, float, float, float]:
+    """Return (pre_s, post_s, min_dur, max_dur) for preferred clip length / 60s+ preset."""
+    opts = options or {}
+    clen = str(opts.get("clip_length") or "auto").lower()
+    if opts.get("tiktok_60s") or clen == "long":
+        return 52.0, 20.0, 60.0, 90.0
+    if clen == "medium":
+        return 32.0, 13.0, 30.0, 60.0
+    if clen == "short":
+        return 17.0, 7.0, 15.0, 30.0
+    return float(cfg.clip.pre_seconds), float(cfg.clip.post_seconds), 8.0, 95.0
+
+
+def render_clip(cfg, d: Path, words: list[dict], cs: float, ce: float, layout: str,
+                options: dict | None = None, broll_items: list[dict] | None = None) -> str:
+    opts = options or {}
+    eff_layout, layout_info = resolve_layout(
+        cfg, layout, d / "raw.mp4", cs, ce, video_type=str(opts.get("video_type") or "auto")
+    )
+    (d / "subs.ass").write_text(build_ass(cfg, words, cs, ce, eff_layout, options=opts), encoding="utf-8")
     voice_wav = d / "voice_track.wav"
-    fc = layout_filter(cfg, eff_layout, layout_info)
+    active_broll = [
+        b for b in (broll_items or [])
+        if b.get("enabled", True) and b.get("image_file") and (d / str(b["image_file"])).exists()
+    ]
+    fc = layout_filter(cfg, eff_layout, layout_info, out_label="vbase" if active_broll else "v")
     dur_s = max(0.5, ce - cs)
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{cs:.3f}", "-t", f"{ce - cs:.3f}", "-i", "raw.mp4"]
+    next_idx = 1
     if voice_wav.exists():
+        cmd += ["-i", voice_wav.name]
         fc += build_voice_audio_filter(cfg, has_audio(d / "raw.mp4"), dur_s)
-        cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{cs:.3f}", "-t", f"{ce - cs:.3f}",
-               "-i", "raw.mp4", "-i", voice_wav.name, "-filter_complex", fc, "-map", "[v]", "-map", "[aout]",
-               "-t", f"{ce - cs:.3f}", *pick_encoder(cfg), "-c:a", "aac", "-b:a", "160k",
-               "-ar", "44100", "-r", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "clip.tmp.mp4"]
+        next_idx = 2
+    for b in active_broll:
+        cmd += ["-i", str(b["image_file"])]
+    if active_broll:
+        fc = append_broll_overlays(fc, active_broll, next_idx, is_longform=(eff_layout == "longform"))
+    cmd += ["-filter_complex", fc, "-map", "[v]"]
+    if voice_wav.exists():
+        cmd += ["-map", "[aout]", "-t", f"{ce - cs:.3f}"]
     else:
-        cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{cs:.3f}", "-t", f"{ce - cs:.3f}",
-               "-i", "raw.mp4", "-filter_complex", fc, "-map", "[v]", "-map", "0:a:0?",
-               "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", *pick_encoder(cfg), "-c:a", "aac", "-b:a", "160k",
-               "-ar", "44100", "-r", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "clip.tmp.mp4"]
+        cmd += ["-map", "0:a:0?", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11"]
+    cmd += [*pick_encoder(cfg), "-c:a", "aac", "-b:a", "160k",
+            "-ar", "44100", "-r", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "clip.tmp.mp4"]
     run(cmd, cwd=d)
     os.replace(d / "clip.tmp.mp4", d / "clip.mp4")
     run([FFMPEG, "-y", "-v", "error", "-ss", f"{dur_s * 0.4:.2f}", "-i", d / "clip.mp4", "-frames:v", "1",
@@ -61,9 +90,19 @@ class App:
         self.draining = False
         self.extracting = 0
         self.vod_mode = mode == "vod"
+        self.current_options: dict = {}
+        self.job_queue: list[dict] = []
+        self._queue_cancel = False
+        self._run_clips_count = 0
         self._worker: threading.Thread | None = None
         self._job_thread: threading.Thread | None = None
         self._job_lock = threading.Lock()
+        self.quitting = threading.Event()
+        self.window_hidden = False
+        self._deferred_renders: list[dict] = []
+        self.background_errors: collections.deque = collections.deque(maxlen=20)
+        self.tray_supported = False
+        self.tray_reason = "System tray mode requires the desktop app window."
         CLIPS_DIR.mkdir(parents=True, exist_ok=True)
         self.load_clips()
         self.cleanup_raw()
@@ -72,13 +111,92 @@ class App:
         return self._job_thread is not None and self._job_thread.is_alive()
 
     def stop_job(self):
+        self._queue_cancel = True
         STATE.stop.set()
+
+    def record_bg_error(self, msg: str):
+        text = str(msg or "").strip()
+        if not text:
+            return
+        self.background_errors.append({
+            "time": time.strftime("%H:%M:%S"),
+            "message": text[:240],
+        })
+
+    def clear_bg_errors(self):
+        self.background_errors.clear()
+
+    def set_window_hidden(self, hidden: bool):
+        with self._job_lock:
+            self.window_hidden = bool(hidden)
+            if not self.window_hidden and not self.quitting.is_set():
+                # Resume any deferred renders or waiting jobs when user reopens the window
+                while self._deferred_renders:
+                    self.render_q.put(self._deferred_renders.pop(0))
+                if not self.is_job_running() and self.job_queue and not self._queue_cancel:
+                    self._launch_job_unlocked(self.job_queue.pop(0))
+        if not hidden:
+            self.ensure_worker()
+
+    def background_status(self) -> dict:
+        bg = getattr(self.cfg, "background", None)
+        tray_enabled = bool(getattr(bg, "tray_enabled", False))
+        cont_jobs = bool(getattr(bg, "continue_clipping_jobs", True))
+        cont_renders = bool(getattr(bg, "continue_render_queue", True))
+        cont_uploads = bool(getattr(bg, "continue_uploads", True))
+        with self.lock:
+            waiting = len(self.pending)
+        q_total = self.render_q.qsize() + waiting + len(self._deferred_renders)
+        active = self.is_job_running() or bool(STATE.busy) or self.render_q.qsize() > 0 or waiting > 0
+        summary = "Idle"
+        if STATE.busy:
+            summary = STATE.busy
+        elif self.is_job_running():
+            summary = "Clipping job running"
+        elif q_total:
+            summary = f"Processing ({q_total} queued)"
+        return {
+            "tray_enabled": tray_enabled,
+            "tray_supported": bool(self.tray_supported),
+            "tray_reason": str(self.tray_reason or ""),
+            "window_hidden": bool(self.window_hidden),
+            "quitting": self.quitting.is_set(),
+            "active": bool(active),
+            "summary": summary,
+            "deferred_count": len(self._deferred_renders),
+            "errors": list(self.background_errors),
+            "continue_clipping_jobs": cont_jobs,
+            "continue_render_queue": cont_renders,
+            "continue_uploads": cont_uploads,
+        }
+
+    def shutdown(self):
+        """Stop all background tasks cleanly on application quit and prevent new work."""
+        self.quitting.set()
+        self._queue_cancel = True
+        STATE.stop.set()
+        with self._job_lock:
+            self.job_queue.clear()
+            self._deferred_renders.clear()
+        with self.lock:
+            self.pending.clear()
+        while True:
+            try:
+                self.render_q.get_nowait()
+                self.render_q.task_done()
+            except queue.Empty:
+                break
+        if self._job_thread is not None and self._job_thread.is_alive():
+            self._job_thread.join(timeout=2.0)
+        if self._worker is not None and self._worker.is_alive():
+            self._worker.join(timeout=2.0)
 
     def _reset_for_run(self, mode: str, source: str, vod_mode: bool):
         STATE.reset_run(mode, source)
         self.mode = mode
         self.vod_mode = vod_mode
         self.draining = False
+        self._run_clips_count = 0
         with self.lock:
             self.pending.clear()
             self.accepted.clear()
@@ -86,9 +204,51 @@ class App:
         self.chat = None
         self.ensure_worker()
 
-    def run_vod(self, src: str, top: int = 8, chat_url: str | None = None):
+    def _build_joined_candidates(self, items: list[dict], dur: float) -> list[dict]:
+        """Pair complementary moments into setup+payoff joined clips when Join Separate Moments is enabled."""
+        if len(items) < 2 or not isinstance(self.source, FileSource):
+            return []
+        chron = sorted(items, key=lambda x: x["t"])
+        joined = []
+        used = set()
+        for i in range(len(chron) - 1):
+            if i in used:
+                continue
+            a, b = chron[i], chron[i + 1]
+            gap = b["t"] - a["t"]
+            if 22.0 <= gap <= 190.0:
+                s1 = (max(0.0, a["t"] - 14.0), min(dur, a["t"] + 8.0))
+                s2 = (max(0.0, b["t"] - 12.0), min(dur, b["t"] + 12.0))
+                if s2[0] <= s1[1] + 4.0:
+                    continue
+                review = review_join_pair(
+                    self.cfg, a["t"], b["t"],
+                    "; ".join(a.get("detail") or ["moment A"]),
+                    "; ".join(b.get("detail") or ["moment B"]),
+                )
+                if review.get("ok", True):
+                    used.update((i, i + 1))
+                    joined.append({
+                        "t": a["t"],
+                        "kinds": a["kinds"] | b["kinds"] | {"joined"},
+                        "strength": (a["strength"] + b["strength"]) * 1.15,
+                        "detail": [review.get("reason") or "Joined two separate moments"],
+                        "win": (s1[0], s2[1]),
+                        "segments": [s1, s2],
+                        "joined": True,
+                        "join_title": review.get("title") or "",
+                        "created": time.time(),
+                    })
+                if len(joined) >= 2:
+                    break
+        return joined
+
+    def run_vod(self, src: str, top: int = 8, chat_url: str | None = None, options: dict | None = None):
         is_url = src.lower().startswith(("http://", "https://"))
+        opts = dict(options or {})
+        self.current_options = opts
         self._reset_for_run("vod", src, vod_mode=True)
+        vid_dur = 0.0
         try:
             STATE.busy = "Downloading video..." if is_url else "Opening video file..."
             path = download_vod(src) if is_url else Path(src)
@@ -97,6 +257,7 @@ class App:
             chat_src = chat_url or (src if is_url else None)
             self.source = FileSource(path)
             dur = self.source.duration
+            vid_dur = dur
             log(f"scanning {dur / 60:.0f} minutes of video for moments")
             lamp("recorder", "off", "reading a file")
             t = 0.0
@@ -129,20 +290,45 @@ class App:
             else:
                 lamp("chat", "off", "no chat link given")
             with self.lock:
+                if opts.get("join_moments") and len(self.pending) >= 2 and not STATE.stop.is_set():
+                    joined = self._build_joined_candidates(self.pending, dur)
+                    if joined:
+                        log(f"join separate moments: created {len(joined)} joined clip candidate(s)")
+                        self.pending.extend(joined)
                 self.pending.sort(key=lambda p: -(p["strength"] + len(p["kinds"])))
                 keep = top or 8
                 if len(self.pending) > keep:
                     log(f"{len(self.pending)} moments found, keeping the strongest {keep} (use --top to change)")
                     self.pending = self.pending[:keep]
-                if not self.pending:
-                    log("no moments found. Lower shout_over_db in config.toml and try again.")
+                if not self.pending and dur >= 15.0 and not STATE.stop.is_set():
+                    # Ensure short/quiet videos (e.g., talking-head, product demos) still produce a clip
+                    mid = dur * 0.5
+                    pre_s, post_s, _, _ = _clip_window(self.cfg, opts)
+                    self.pending.append({
+                        "t": mid, "kinds": {"auto"}, "strength": 1.0,
+                        "detail": ["selected main highlight window"],
+                        "win": (max(0.0, mid - pre_s), min(dur, mid + post_s)),
+                        "created": time.time(),
+                    })
+                    log("no loud spikes found — clipping best speech window instead")
             self.extractor_loop(until_idle=True)
             self.render_q.join()
+            record_processed({
+                "title": Path(src).name if not is_url else src,
+                "channel": opts.get("creator_name") or self.cfg.stream.handle or "Local",
+                "source": src,
+                "video_type": opts.get("video_type") or "auto",
+                "duration": round(vid_dur, 1),
+                "clip_count": self._run_clips_count,
+                "status": "stopped" if STATE.stop.is_set() else "completed",
+            })
         finally:
             STATE.stop.set()
             STATE.busy = ""
 
-    def run_live(self, url: str, simulate: bool = False, top: int | None = None):
+    def run_live(self, url: str, simulate: bool = False, top: int | None = None, options: dict | None = None):
+        opts = dict(options or {})
+        self.current_options = opts
         if not simulate:
             status = live_status(url)
             if status == "is_upcoming":
@@ -156,7 +342,7 @@ class App:
                 status = live_status(url)
             if status != "is_live":
                 log(f"this link is not live right now ({status}), so I will scan it like a past stream instead")
-                return self.run_vod(url, top=top or 8)
+                return self.run_vod(url, top=top or 8, options=opts)
         self._reset_for_run("live", ("practice file " + url) if simulate else url, vod_mode=False)
         try:
             self.source = LiveSource(self.cfg)
@@ -179,50 +365,148 @@ class App:
             rt.join(15)
             self.draining = True
             self.render_q.join()
+            record_processed({
+                "title": url,
+                "channel": opts.get("creator_name") or self.cfg.stream.handle or "Live",
+                "source": url,
+                "video_type": opts.get("video_type") or "auto",
+                "duration": round(STATE.rec_end, 1),
+                "clip_count": self._run_clips_count,
+                "status": "completed",
+            })
         finally:
             STATE.stop.set()
             STATE.busy = ""
 
-    def start_job(self, source: str, mode: str = "vod", top: int = 8, game: str | None = None, layout: str | None = None):
+    def _normalize_job_args(self, source: str, mode: str = "vod", top: int = 8, game: str | None = None,
+                            layout: str | None = None, options: dict | None = None) -> dict:
         src = (source or "").strip().strip('"').strip("'")
         if not src:
             raise ValueError("paste a stream/video link or choose a video file first")
         if mode not in ("vod", "live", "simulate"):
             raise ValueError("unknown mode")
+        if src.lower().startswith("file:///"):
+            from urllib.parse import unquote
+            src = unquote(src[8:] if os.name == "nt" else src[7:]).replace("/", os.sep)
         is_url = src.lower().startswith(("http://", "https://"))
-        if (mode in ("vod", "simulate") or not is_url) and not is_url and not Path(src).exists():
-            raise ValueError(f"video file not found: {src}")
+        if not is_url:
+            cand = Path(src).expanduser()
+            if not cand.exists() and not cand.is_absolute():
+                alt = BASE / cand
+                if alt.exists():
+                    cand = alt
+            if not cand.exists() or not cand.is_file():
+                raise ValueError(f"video file not found: {src}")
+            src = str(cand.resolve())
+            if mode == "live":
+                mode = "vod"
+        opts = dict(options or {})
+        eff_layout = layout or self.cfg.layout.style
+        if opts.get("longform"):
+            eff_layout = "longform"
+        elif opts.get("vertical_live"):
+            eff_layout = "vertical"
+        elif opts.get("video_type") == "podcast" and eff_layout == "auto":
+            eff_layout = "podcast"
+        elif opts.get("video_type") == "gaming" and eff_layout == "auto":
+            eff_layout = "split"
+        return {
+            "id": f"job-{int(time.time() * 1000)}-{len(self.job_queue) + 1}",
+            "source": src,
+            "mode": mode,
+            "top": max(1, min(30, int(top or 8))),
+            "game": (game or "").strip(),
+            "layout": eff_layout,
+            "options": opts,
+            "created": time.time(),
+        }
+
+    def enqueue_job(self, source: str, mode: str = "vod", top: int = 8, game: str | None = None,
+                    layout: str | None = None, options: dict | None = None) -> dict:
+        if self.quitting.is_set():
+            raise RuntimeError("application is shutting down")
+        job = self._normalize_job_args(source, mode, top, game, layout, options)
+        with self._job_lock:
+            # Avoid duplicate jobs for the same source + mode
+            if self.is_job_running() and STATE.source == job["source"] and self.mode == job["mode"]:
+                return {"started": False, "duplicate": True, "job": job}
+            dup = next((j for j in self.job_queue if j["source"] == job["source"] and j["mode"] == job["mode"]), None)
+            if dup is not None:
+                return {"started": False, "duplicate": True, "job": dup}
+            allow_bg_jobs = bool(getattr(getattr(self.cfg, "background", None), "continue_clipping_jobs", True))
+            if not self.is_job_running() and not self.job_queue and (not self.window_hidden or allow_bg_jobs):
+                self._launch_job_unlocked(job)
+                return {"started": True, "job": job}
+            self.job_queue.append(job)
+            log(f"added to queue ({len(self.job_queue)} waiting): {job['source']}")
+            return {"started": False, "job": job}
+
+    def remove_queued_job(self, jid: str):
+        with self._job_lock:
+            self.job_queue = [j for j in self.job_queue if j["id"] != jid]
+
+    def clear_queue(self):
+        with self._job_lock:
+            self.job_queue.clear()
+
+    def _launch_job_unlocked(self, job: dict):
+        self._queue_cancel = False
+        if job.get("game"):
+            self.cfg.stream.game = job["game"]
+        valid_layouts = ("auto", "blur", "split", "crop", "longform", "vertical", "podcast", "webinar", "talking_head", "product_demo")
+        if job.get("layout") in valid_layouts:
+            self.cfg.layout.style = job["layout"]
+        opts = dict(job.get("options") or {})
+
+        def _runner():
+            try:
+                if job["mode"] == "vod":
+                    self.run_vod(job["source"], top=job["top"], options=opts)
+                elif job["mode"] == "simulate":
+                    self.run_live(job["source"], simulate=True, options=opts)
+                else:
+                    self.run_live(job["source"], simulate=False, top=job["top"], options=opts)
+            except Exception as e:
+                log(f"job failed: {e}")
+                self.record_bg_error(f"Job failed: {e}")
+                lamp("recorder", "bad", str(e)[:80])
+            finally:
+                self.mode = "review"
+                self.vod_mode = False
+                STATE.mode = "review"
+                STATE.busy = ""
+                log("done. Ready for another video or review.")
+                next_job = None
+                allow_bg_jobs = bool(getattr(getattr(self.cfg, "background", None), "continue_clipping_jobs", True))
+                with self._job_lock:
+                    if (
+                        not self.quitting.is_set()
+                        and not self._queue_cancel
+                        and self.job_queue
+                        and (not self.window_hidden or allow_bg_jobs)
+                    ):
+                        next_job = self.job_queue.pop(0)
+                if next_job:
+                    with self._job_lock:
+                        if not self.quitting.is_set():
+                            self._launch_job_unlocked(next_job)
+
+        self._job_thread = threading.Thread(target=_runner, daemon=True, name="job")
+        self._job_thread.start()
+
+    def start_job(self, source: str, mode: str = "vod", top: int = 8, game: str | None = None,
+                  layout: str | None = None, options: dict | None = None):
+        if self.quitting.is_set():
+            raise RuntimeError("application is shutting down")
+        job = self._normalize_job_args(source, mode, top, game, layout, options)
         with self._job_lock:
             if self.is_job_running():
-                raise RuntimeError("a clipping job is already running (press Stop first)")
-            if game and game.strip():
-                self.cfg.stream.game = game.strip()
-            if layout in ("auto", "blur", "split", "crop"):
-                self.cfg.layout.style = layout
-            top_n = max(1, min(30, int(top or 8)))
-
-            def _runner():
-                try:
-                    if mode == "vod":
-                        self.run_vod(src, top=top_n)
-                    elif mode == "simulate":
-                        self.run_live(src, simulate=True)
-                    else:
-                        self.run_live(src, simulate=False, top=top_n)
-                except Exception as e:
-                    log(f"job failed: {e}")
-                    lamp("recorder", "bad", str(e)[:80])
-                finally:
-                    self.mode = "review"
-                    self.vod_mode = False
-                    STATE.mode = "review"
-                    STATE.busy = ""
-                    log("done. Ready for another video or review.")
-
-            self._job_thread = threading.Thread(target=_runner, daemon=True, name="job")
-            self._job_thread.start()
+                raise RuntimeError("a clipping job is already running (press Stop first, or click + Add to queue)")
+            self._launch_job_unlocked(job)
 
     def ensure_worker(self):
+        if self.quitting.is_set():
+            return None
         if self._worker is None or not self._worker.is_alive():
             self._worker = threading.Thread(target=self.worker_loop, daemon=True, name="worker")
             self._worker.start()
@@ -234,9 +518,20 @@ class App:
             if m.exists():
                 try:
                     meta = json.loads(m.read_text(encoding="utf-8"))
+                    changed = False
                     if meta.get("status") == "processing":
                         meta["status"] = "error"
-                        meta["error"] = "the clipper was closed while this clip was being made"
+                        meta["error"] = "Interrupted when the app was closed — click Remake to finish this clip"
+                        changed = True
+                    elif meta.get("status") == "ready" and not (d / "clip.mp4").exists():
+                        meta["status"] = "error"
+                        meta["error"] = "Clip video file is missing — click Remake to rebuild it"
+                        changed = True
+                    if changed:
+                        try:
+                            m.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+                        except OSError:
+                            pass
                     self.clips[meta["id"]] = meta
                 except Exception:
                     pass
@@ -245,6 +540,9 @@ class App:
         cutoff = time.time() - self.cfg.clip.raw_keep_days * 86400
         for d in CLIPS_DIR.glob("*"):
             raw = d / "raw.mp4"
+            meta = self.clips.get(d.name)
+            if meta and meta.get("status") in ("processing", "error"):
+                continue
             if raw.exists() and raw.stat().st_mtime < cutoff:
                 raw.unlink(missing_ok=True)
 
@@ -328,35 +626,66 @@ class App:
             time.sleep(0.5)
 
     def extract(self, item):
-        c = self.cfg.clip
+        opts = dict(self.current_options or {})
+        pre_s, post_s, _, _ = _clip_window(self.cfg, opts)
         self.n += 1
         cid = time.strftime("%Y%m%d-%H%M%S", time.localtime()) + f"-{self.n:03d}"
         d = CLIPS_DIR / cid
         d.mkdir(parents=True, exist_ok=True)
-        a, b = item["win"] if item["win"] else (item["t"] - c.pre_seconds, item["t"] + c.post_seconds)
-        meta = {"id": cid, "status": "processing", "kinds": sorted(item["kinds"]), "t": round(item["t"], 1),
-                "title": "Making this clip...", "hashtags": [], "score": 0, "score_source": "", "reason": "",
-                "created": time.time(), "layout": self.cfg.layout.style, "detail": item["detail"]}
+        meta = {
+            "id": cid, "status": "processing", "stage": "queued", "kinds": sorted(item["kinds"]), "t": round(item["t"], 1),
+            "strength": round(float(item.get("strength", 1.0)), 3),
+            "title": item.get("join_title") or "Making this clip...", "hashtags": [], "score": 0,
+            "score_source": "", "reason": "", "created": time.time(), "layout": self.cfg.layout.style,
+            "detail": item["detail"], "joined": bool(item.get("joined")),
+            "join_title": str(item.get("join_title") or ""),
+            "join_segments": [], "options": opts, "broll": [],
+            "hook_title_card": False, "hook_text": "",
+        }
+        if isinstance(self.source, FileSource):
+            meta["source_path"] = str(self.source.path)
         self.save_meta(meta)
         if not STATE.busy:
             STATE.busy = "Pulling the footage for a new clip"
-        a2, b2 = self.source.extract(a, b, d / "raw.mp4")
-        meta["raw_start"], meta["raw_dur"] = round(a2, 2), round(b2 - a2, 2)
+        if item.get("segments") and isinstance(self.source, FileSource):
+            a2, b2, seg_meta = self.source.extract_segments(item["segments"], d / "raw.mp4")
+            from .media import probe_duration
+            raw_dur = probe_duration(d / "raw.mp4") or sum(s["out_end"] - s["out_start"] for s in seg_meta)
+            meta["raw_start"], meta["raw_dur"] = round(a2, 2), round(raw_dur, 2)
+            meta["join_segments"] = seg_meta
+        else:
+            a, b = item["win"] if item["win"] else (item["t"] - pre_s, item["t"] + post_s)
+            a2, b2 = self.source.extract(a, b, d / "raw.mp4")
+            meta["raw_start"], meta["raw_dur"] = round(a2, 2), round(b2 - a2, 2)
         meta["at"] = (time.strftime("%H:%M:%S", time.localtime(STATE.t0 + item["t"])) if not self.vod_mode
                       else f"{int(item['t'] // 60)}:{int(item['t'] % 60):02d} into the video")
         self.save_meta(meta)
         self.render_q.put({"type": "new", "id": cid, "item": item})
 
     def worker_loop(self):
-        while True:
+        while not self.quitting.is_set():
             try:
                 job = self.render_q.get(timeout=0.5)
             except queue.Empty:
                 continue
+            if self.quitting.is_set():
+                self.render_q.task_done()
+                break
+            jtype = job["type"]
+            if self.window_hidden:
+                bg = getattr(self.cfg, "background", None)
+                allow_upload = bool(getattr(bg, "continue_uploads", True))
+                allow_render = bool(getattr(bg, "continue_render_queue", True))
+                if (jtype == "upload" and not allow_upload) or (jtype != "upload" and not allow_render):
+                    with self._job_lock:
+                        self._deferred_renders.append(job)
+                    self.render_q.task_done()
+                    continue
             try:
-                jtype = job["type"]
                 if jtype == "new":
                     self.process_new(job)
+                elif jtype == "remake":
+                    self.process_remake(job)
                 elif jtype == "upload":
                     self.process_upload(job)
                 elif jtype == "hf_render":
@@ -365,9 +694,10 @@ class App:
                     self.process_rerender(job)
             except Exception as e:
                 log(f"clip failed: {e}")
+                self.record_bg_error(f"Clip {job.get('id', '')} failed: {e}")
                 meta = self.clips.get(job["id"])
                 if meta:
-                    meta["status"], meta["error"] = "error", str(e)[-300:]
+                    meta["status"], meta["stage"], meta["error"] = "error", "", str(e)[-300:]
                     self.save_meta(meta)
             finally:
                 STATE.busy = ""
@@ -376,12 +706,15 @@ class App:
     def process_new(self, job):
         cfg = self.cfg
         meta, item = self.clips[job["id"]], job["item"]
+        opts = dict(meta.get("options") or {})
         d = CLIPS_DIR / meta["id"]
         raw = d / "raw.mp4"
         dur = meta["raw_dur"]
         words: list[dict] = []
+        meta["stage"] = "transcribing"
         STATE.busy = f"Listening to clip {meta['id']}"
-        if cfg.captions.enabled and has_audio(raw):
+        cap_enabled = opts.get("captions_enabled", cfg.captions.enabled)
+        if cap_enabled and has_audio(raw):
             try:
                 words = transcribe(cfg, raw)
             except ImportError:
@@ -390,48 +723,78 @@ class App:
             except Exception as e:
                 lamp("whisper", "bad", "speech model failed")
                 log(f"speech recognition failed: {e}")
-        ai = None
-        if cfg.ai.enabled and os.environ.get("GEMINI_API_KEY"):
-            STATE.busy = f"Asking Gemini about clip {meta['id']}"
-            try:
-                ai = gemini_analyze(cfg, raw, item, words, dur)
-                lamp("ai", "ok", f"{cfg.ai.model}")
-                words = apply_ai_words(cfg, words, ai)
-                meta["score_source"] = "gemini"
-            except ImportError:
-                lamp("ai", "bad", "google-genai not installed")
-                log("AI skipped: run 'pip install google-genai'")
-            except Exception as e:
-                lamp("ai", "bad", "Gemini did not answer")
-                log(f"Gemini failed, trying the next option: {str(e)[:160]}")
-        elif cfg.ai.enabled and not cfg.ai.local_enabled:
-            lamp("ai", "warn", "no GEMINI_API_KEY in .env")
-        if ai is None and cfg.ai.enabled and cfg.ai.local_enabled:
-            STATE.busy = f"Asking the local model about clip {meta['id']}"
-            try:
-                ai = local_analyze(cfg, item, words, dur)
-                words = apply_ai_words(cfg, words, ai)
-                meta["score_source"] = "local model"
-                lamp("ai", "warn", f"local model {cfg.ai.local_model} (Gemini not used)")
-                log(f"local model answered ({cfg.ai.local_model})")
-            except Exception as e:
-                lamp("ai", "bad", "no AI answered")
-                log(f"local model failed ({str(e)[:120]}). Using the built-in score.")
-        if ai is None:
-            ai = heuristic(cfg, item)
-            meta["score_source"] = "built-in"
+        meta["stage"] = "analyzing"
+        STATE.busy = f"Scoring clip {meta['id']}"
+        ai, score_src, words = analyze_clip_ai(cfg, raw, item, words, dur, options=opts)
+        meta["score_source"] = score_src
         meta.update({k: ai.get(k, meta.get(k)) for k in ("title", "hashtags", "mood", "score", "reason")})
+        if item.get("join_title") and not meta.get("title"):
+            meta["title"] = item["join_title"]
         (d / "words.json").write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
+
+        _, _, min_dur, max_dur = _clip_window(cfg, opts)
         cs = snap_point(words, 0.0, 0.0, min(3.0, dur / 3)) if words else 0.0
         ce = snap_point(words, dur, max(dur - 3.0, dur * 2 / 3), dur) if words else dur
         cs, ce = max(0.0, cs), min(dur, ce)
+        if ce - cs > max_dur:
+            ce = min(dur, cs + max_dur)
+
+        # Open on the hook: trim leading throat-clearing to the hook line
+        open_hook = bool(opts.get("open_on_hook"))
+        want_broll = bool(opts.get("ai_broll"))
+        fb = heuristic_extras(words, dur, open_hook, want_broll, title=str(meta.get("title") or ""))
+        if open_hook:
+            hs = ai.get("hook_start") if ai.get("hook_start") is not None else fb.get("hook_start")
+            ht = str(ai.get("hook_text") or fb.get("hook_text") or meta.get("title") or "").strip()
+            meta["hook_text"] = ht[:60]
+            if hs is not None:
+                try:
+                    hs_f = float(hs)
+                    if 0.4 <= hs_f < dur * 0.55 and (ce - hs_f) >= max(8.0, min(min_dur, dur * 0.5)):
+                        cs = snap_point(words, hs_f, max(0.0, hs_f - 0.5), min(dur - 8.0, hs_f + 0.8)) if words else hs_f
+                        meta["hook_start"] = round(cs, 2)
+                except (TypeError, ValueError):
+                    pass
+
         if ce - cs < 8:
             cs, ce = 0.0, dur
+
+        # AI B-roll images
+        broll_list = []
+        if want_broll:
+            raw_broll = ai.get("broll") if isinstance(ai.get("broll"), list) and ai.get("broll") else fb.get("broll", [])
+            clip_len = max(1.0, ce - cs)
+            for idx, b in enumerate((raw_broll or [])[:4]):
+                if not isinstance(b, dict) or not b.get("keyword"):
+                    continue
+                kw = str(b["keyword"]).strip()[:50]
+                bs = max(0.0, float(b.get("start") or 0.0) - cs)
+                be = min(clip_len, max(bs + 1.2, float(b.get("end") or (bs + 2.5)) - cs))
+                if bs >= clip_len - 0.3:
+                    continue
+                fname = f"broll_{idx + 1}.png"
+                try:
+                    resolve_broll_image(kw, d / fname)
+                    broll_list.append({
+                        "id": f"br{idx + 1}",
+                        "keyword": kw,
+                        "start": round(bs, 2),
+                        "end": round(be, 2),
+                        "image_file": fname,
+                        "enabled": True,
+                    })
+                except Exception as e:
+                    log(f"B-roll image skipped ({kw}): {str(e)[:80]}")
+        meta["broll"] = broll_list
+        meta["broll_rev"] = int(time.time() * 1000)
+
         meta["cut_start"], meta["cut_end"] = round(cs, 2), round(ce, 2)
+        meta["stage"] = "rendering"
         STATE.busy = f"Cutting clip {meta['id']}"
-        eff_layout = render_clip(cfg, d, words, cs, ce, meta["layout"])
-        meta.update({"status": "ready", "duration": round(ce - cs, 1), "layout": eff_layout, "error": ""})
+        eff_layout = render_clip(cfg, d, words, cs, ce, meta["layout"], options=opts, broll_items=broll_list)
+        meta.update({"status": "ready", "stage": "", "duration": round(ce - cs, 1), "layout": eff_layout, "error": ""})
         self.save_meta(meta)
+        self._run_clips_count += 1
         log(f"clip ready: score {meta['score']} - {meta['title']}")
 
     def queue_upload(self, meta):
@@ -466,10 +829,16 @@ class App:
         meta = self.clips[job["id"]]
         d = CLIPS_DIR / meta["id"]
         words = json.loads((d / "words.json").read_text(encoding="utf-8")) if (d / "words.json").exists() else []
+        opts = dict(meta.get("options") or {})
+        opts["hook_title_card"] = bool(meta.get("hook_title_card"))
+        opts["hook_text"] = meta.get("hook_text") or meta.get("title") or ""
+        meta["stage"] = "rendering"
         STATE.busy = f"Cutting clip {meta['id']} again"
-        eff_layout = render_clip(self.cfg, d, words, job["start"], job["end"], job["layout"])
-        meta.update({"status": "ready", "cut_start": round(job["start"], 2), "cut_end": round(job["end"], 2),
-                     "duration": round(job["end"] - job["start"], 1), "layout": eff_layout, "error": ""})
+        eff_layout = render_clip(cfg=self.cfg, d=d, words=words, cs=job["start"], ce=job["end"],
+                                 layout=job["layout"], options=opts, broll_items=meta.get("broll") or [])
+        meta.update({"status": "ready", "stage": "", "cut_start": round(job["start"], 2), "cut_end": round(job["end"], 2),
+                     "duration": round(job["end"] - job["start"], 1), "layout": eff_layout,
+                     "voice_rev": int(time.time() * 1000), "error": ""})
         self.save_meta(meta)
         log(f"clip cut again: {meta['id']}")
 
@@ -488,15 +857,247 @@ class App:
         self.save_meta(meta)
         self.render_q.put({"type": "rerender", "id": cid, "start": start, "end": end, "layout": layout})
 
+    def _can_remake_meta(self, meta: dict) -> bool:
+        d = CLIPS_DIR / meta["id"]
+        if (d / "raw.mp4").exists():
+            return True
+        src = meta.get("source_path") or ""
+        return bool(src and Path(str(src)).exists())
+
+    def _rebuild_item_from_meta(self, meta: dict) -> dict:
+        return {
+            "t": float(meta.get("t") or 0.0),
+            "kinds": set(meta.get("kinds") or ["shout"]),
+            "strength": float(meta.get("strength", 2.0)),
+            "detail": list(meta.get("detail") or []),
+            "join_title": str(meta.get("join_title") or ""),
+        }
+
+    def _ensure_raw_for_remake(self, meta: dict):
+        d = CLIPS_DIR / meta["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        raw = d / "raw.mp4"
+        raw_dur = probe_duration(raw) if raw.exists() and raw.stat().st_size >= 1024 else 0.0
+        if raw_dur > 0.5:
+            if not meta.get("raw_dur"):
+                meta["raw_dur"] = round(raw_dur, 2)
+                self.save_meta(meta)
+            return
+        src_path = Path(str(meta.get("source_path") or ""))
+        if not src_path.exists():
+            raise RuntimeError("original footage (raw.mp4) and source video are no longer available")
+        STATE.busy = f"Recovering footage for clip {meta['id']}"
+        fs = FileSource(src_path)
+        segs = meta.get("join_segments") or []
+        if segs:
+            pairs = [(float(s["src_start"]), float(s["src_end"])) for s in segs]
+            a2, b2, seg_meta = fs.extract_segments(pairs, raw)
+            dur = probe_duration(raw) or sum(s["out_end"] - s["out_start"] for s in seg_meta)
+            meta["raw_start"], meta["raw_dur"] = round(a2, 2), round(dur, 2)
+            meta["join_segments"] = seg_meta
+        else:
+            opts = dict(meta.get("options") or {})
+            pre_s, post_s, _, _ = _clip_window(self.cfg, opts)
+            if meta.get("raw_start") is not None and meta.get("raw_dur"):
+                a = float(meta["raw_start"])
+                b = a + float(meta["raw_dur"])
+            else:
+                t = float(meta.get("t") or 0.0)
+                a, b = t - pre_s, t + post_s
+            a2, b2 = fs.extract(a, b, raw)
+            meta["raw_start"], meta["raw_dur"] = round(a2, 2), round(b2 - a2, 2)
+        if not raw.exists() or probe_duration(raw) <= 0.5:
+            raise RuntimeError("could not extract raw footage from source video")
+        self.save_meta(meta)
+
+    def process_remake(self, job):
+        meta = self.clips[job["id"]]
+        d = CLIPS_DIR / meta["id"]
+        self._ensure_raw_for_remake(meta)
+        needs_full = (
+            meta.get("cut_start") is None
+            or meta.get("cut_end") is None
+            or not (d / "words.json").exists()
+            or not meta.get("score_source")
+            or meta.get("title") in ("", "Making this clip...", "Remaking this clip...")
+        )
+        if needs_full:
+            self.process_new({"type": "new", "id": meta["id"], "item": self._rebuild_item_from_meta(meta)})
+        else:
+            self.process_rerender({
+                "type": "rerender",
+                "id": meta["id"],
+                "start": float(meta["cut_start"]),
+                "end": float(meta["cut_end"]),
+                "layout": meta.get("layout") or self.cfg.layout.style,
+            })
+
+    def remake_clip(self, cid: str):
+        if self.quitting.is_set():
+            raise RuntimeError("application is shutting down")
+        meta = self.clips.get(cid)
+        if not meta:
+            raise ValueError("unknown clip")
+        if meta.get("status") == "processing":
+            raise ValueError("this clip is already being made")
+        if not self._can_remake_meta(meta):
+            raise ValueError("the original footage for this clip is no longer available")
+        self.ensure_worker()
+        meta["status"] = "processing"
+        meta["stage"] = "queued"
+        meta["error"] = ""
+        if not meta.get("title") or meta.get("title") == "Making this clip...":
+            meta["title"] = "Remaking this clip..."
+        self.save_meta(meta)
+        self.render_q.put({"type": "remake", "id": cid})
+        log(f"queued clip remake: {cid}")
+
+    def remake_all_failed(self) -> dict:
+        failed = sorted(
+            (m for m in self.clips.values() if m.get("status") == "error"),
+            key=lambda m: m.get("created", 0),
+        )
+        queued, skipped = 0, 0
+        for m in failed:
+            try:
+                self.remake_clip(m["id"])
+                queued += 1
+            except Exception:
+                skipped += 1
+        if queued == 0 and skipped > 0:
+            raise ValueError("none of the failed clips have original footage left to remake")
+        return {"queued": queued, "skipped": skipped}
+
     def rerender(self, cid, start, end, layout):
         meta = self.clips.get(cid)
         if not meta or not (CLIPS_DIR / cid / "raw.mp4").exists():
             raise ValueError("the original footage for this clip has been deleted")
         if not (0 <= start < end <= meta["raw_dur"] + 0.01) or end - start < 3:
             raise ValueError(f"start and end must be inside 0 and {meta['raw_dur']} seconds, at least 3 seconds apart")
-        if layout not in ("auto", "blur", "split", "crop"):
+        valid = ("auto", "blur", "split", "crop", "longform", "vertical", "podcast", "webinar", "talking_head", "product_demo")
+        if layout not in valid:
             raise ValueError("unknown layout")
         self.queue_rerender(cid, start, end, layout)
+
+    def update_broll(self, cid: str, items: list[dict]):
+        meta = self.clips.get(cid)
+        d = CLIPS_DIR / cid
+        if not meta or not (d / "raw.mp4").exists():
+            raise ValueError("the original footage for this clip has been deleted")
+        cleaned = []
+        for idx, b in enumerate(items or []):
+            if not isinstance(b, dict):
+                continue
+            kw = str(b.get("keyword") or "").strip()[:50]
+            if not kw:
+                continue
+            bid = str(b.get("id") or f"br{idx + 1}_{int(time.time()) % 1000}")
+            fname = str(b.get("image_file") or f"{bid}.png")
+            if not re.match(r"^[0-9A-Za-z_.-]+$", fname):
+                fname = f"broll_{idx + 1}.png"
+            target = d / fname
+            if not target.exists() or b.get("regen"):
+                resolve_broll_image(kw, target)
+            s = max(0.0, float(b.get("start") or 0.0))
+            e = max(s + 0.5, float(b.get("end") or (s + 2.5)))
+            cleaned.append({
+                "id": bid, "keyword": kw, "start": round(s, 2), "end": round(e, 2),
+                "image_file": fname, "enabled": bool(b.get("enabled", True)),
+            })
+        meta["broll"] = cleaned
+        meta["broll_rev"] = int(time.time() * 1000)
+        self.queue_rerender(cid, meta["cut_start"], meta["cut_end"], meta["layout"])
+
+    def upload_broll_image(self, cid: str, bid: str, data: bytes, filename: str):
+        from PIL import Image
+        import io
+        meta = self.clips.get(cid)
+        d = CLIPS_DIR / cid
+        if not meta or not (d / "raw.mp4").exists():
+            raise ValueError("the original footage for this clip has been deleted")
+        if not data:
+            raise ValueError("empty image upload")
+        fname = f"broll_custom_{re.sub(r'[^0-9A-Za-z_-]+', '', bid or 'img')}_{int(time.time()) % 10000}.png"
+        im = Image.open(io.BytesIO(data)).convert("RGBA")
+        im.thumbnail((480, 480))
+        im.save(d / fname, "PNG")
+        broll = list(meta.get("broll") or [])
+        found = False
+        for b in broll:
+            if b.get("id") == bid:
+                b["image_file"] = fname
+                b["enabled"] = True
+                found = True
+                break
+        if not found:
+            broll.append({"id": bid or f"br{len(broll) + 1}", "keyword": Path(filename).stem[:30],
+                          "start": 1.0, "end": 3.5, "image_file": fname, "enabled": True})
+        meta["broll"] = broll
+        meta["broll_rev"] = int(time.time() * 1000)
+        self.queue_rerender(cid, meta["cut_start"], meta["cut_end"], meta["layout"])
+
+    def update_hook(self, cid: str, hook_title_card: bool, hook_text: str):
+        meta = self.clips.get(cid)
+        if not meta or not (CLIPS_DIR / cid / "raw.mp4").exists():
+            raise ValueError("the original footage for this clip has been deleted")
+        meta["hook_title_card"] = bool(hook_title_card)
+        meta["hook_text"] = (hook_text or meta.get("title") or "").strip()[:70]
+        self.queue_rerender(cid, meta["cut_start"], meta["cut_end"], meta["layout"])
+
+    def update_join(self, cid: str, segments: list[list[float]] | None = None, undo: bool = False):
+        meta = self.clips.get(cid)
+        d = CLIPS_DIR / cid
+        if not meta or not (d / "raw.mp4").exists():
+            raise ValueError("the original footage for this clip has been deleted")
+        if undo:
+            segs = meta.get("join_segments") or []
+            src_path = Path(meta.get("source_path") or "")
+            if segs and src_path.exists():
+                s0 = float(segs[0]["src_start"])
+                e0 = min(float(segs[-1]["src_end"]), s0 + 75.0)
+                fs = FileSource(src_path)
+                a2, b2 = fs.extract(s0, e0, d / "raw.mp4")
+                meta["raw_start"], meta["raw_dur"] = round(a2, 2), round(b2 - a2, 2)
+                meta["joined"] = False
+                meta["join_segments"] = []
+                if self.cfg.captions.enabled and has_audio(d / "raw.mp4"):
+                    try:
+                        words = transcribe(self.cfg, d / "raw.mp4")
+                        (d / "words.json").write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
+                    except Exception:
+                        pass
+                self.queue_rerender(cid, 0.0, meta["raw_dur"], meta["layout"])
+                return
+            if segs:
+                s0, e0 = float(segs[0]["out_start"]), float(segs[0]["out_end"])
+                meta["joined"] = False
+                meta["join_segments"] = []
+                self.queue_rerender(cid, s0, min(meta["raw_dur"], max(s0 + 3.0, e0)), meta["layout"])
+                return
+            meta["joined"] = False
+            self.save_meta(meta)
+            return
+
+        if not segments or not isinstance(segments, list):
+            raise ValueError("provide segments to join")
+        src_path = Path(meta.get("source_path") or "")
+        if not src_path.exists():
+            raise ValueError("original source video is no longer available on disk to re-join segments")
+        fs = FileSource(src_path)
+        clean_pairs = [(float(s[0]), float(s[1])) for s in segments if isinstance(s, (list, tuple)) and len(s) >= 2]
+        a2, b2, seg_meta = fs.extract_segments(clean_pairs, d / "raw.mp4")
+        from .media import probe_duration
+        raw_dur = probe_duration(d / "raw.mp4") or sum(s["out_end"] - s["out_start"] for s in seg_meta)
+        meta["raw_start"], meta["raw_dur"] = round(a2, 2), round(raw_dur, 2)
+        meta["joined"] = len(seg_meta) > 1
+        meta["join_segments"] = seg_meta
+        if self.cfg.captions.enabled and has_audio(d / "raw.mp4"):
+            try:
+                words = transcribe(self.cfg, d / "raw.mp4")
+                (d / "words.json").write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+        self.queue_rerender(cid, 0.0, meta["raw_dur"], meta["layout"])
 
     def draft_voice(self, cid: str) -> str:
         meta = self.clips.get(cid)

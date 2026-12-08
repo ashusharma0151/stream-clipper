@@ -8,3 +8,5 @@ google-auth-oauthlib
 edge-tts
 opencv-python
 streamlit
+pystray
+keyring

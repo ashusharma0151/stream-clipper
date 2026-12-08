@@ -80,13 +80,24 @@ prompt = "Yaar ye kya hua! Bhai dekh dekh, are nahi nahi, gaadi utha le."
 
 [ai]
 enabled = true
-model = "gemini-flash-latest"
+provider = "gemini"
+model = "gemini-2.5-flash"
 retries = 2
 min_score = 6
+omniroute_url = "http://localhost:20128/v1"
+omniroute_model = "auto"
+groq_model = "openai/gpt-oss-20b"
+openrouter_model = "openrouter/free"
 local_enabled = true
 local_model = "qwen2.5:3b"
 local_url = "http://localhost:11434"
 local_timeout = 240
+
+[background]
+tray_enabled = false
+continue_clipping_jobs = true
+continue_render_queue = true
+continue_uploads = true
 
 [upload]
 privacy = "private"
