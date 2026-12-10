@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Iterable
 
@@ -17,8 +18,15 @@ PROVIDER_ENV_VARS = {
 }
 
 _BACKEND_CACHE: tuple[bool, object | None, str] | None = None
-_KEY_CACHE: dict[str, tuple[str, str]] = {}
+_KEYRING_CACHE: dict[str, str] = {}
 _KEYRING_ACCESS_DENIED = False
+
+
+def clear_cache():
+    global _BACKEND_CACHE, _KEYRING_ACCESS_DENIED
+    _BACKEND_CACHE = None
+    _KEYRING_ACCESS_DENIED = False
+    _KEYRING_CACHE.clear()
 
 
 def _backend_info() -> tuple[bool, object | None, str]:
@@ -32,8 +40,30 @@ def _backend_info() -> tuple[bool, object | None, str]:
         kr = keyring.get_keyring()
         name = type(kr).__name__
         if isinstance(kr, fail.Keyring) or "Fail" in name or "Null" in name:
-            _BACKEND_CACHE = (False, None, name)
-            return _BACKEND_CACHE
+            # PyInstaller frozen builds can miss importlib.metadata entry points; instantiate OS backend directly.
+            direct_kr = None
+            if os.name == "nt":
+                try:
+                    from keyring.backends.Windows import WinVaultKeyring
+                    direct_kr = WinVaultKeyring()
+                    if direct_kr.priority >= 0:
+                        keyring.set_keyring(direct_kr)
+                        kr = direct_kr
+                        name = type(kr).__name__
+                except Exception:
+                    direct_kr = None
+            elif sys.platform == "darwin":
+                try:
+                    from keyring.backends.macOS import Keyring as MacKeyring
+                    direct_kr = MacKeyring()
+                    keyring.set_keyring(direct_kr)
+                    kr = direct_kr
+                    name = type(kr).__name__
+                except Exception:
+                    direct_kr = None
+            if isinstance(kr, fail.Keyring) or "Fail" in name or "Null" in name:
+                _BACKEND_CACHE = (False, None, name)
+                return _BACKEND_CACHE
         labels = {
             "WinVaultKeyring": "Windows Credential Manager",
             "Keyring": "macOS Keychain",
@@ -65,25 +95,28 @@ def _read_key_and_source(provider: str) -> tuple[str, str]:
     p = provider.strip().lower()
     if p not in PROVIDER_ENV_VARS:
         return "", "none"
-    if p in _KEY_CACHE:
-        return _KEY_CACHE[p]
-    ok, kr, _ = _backend_info()
-    if ok and kr is not None and not _KEYRING_ACCESS_DENIED:
-        try:
-            val = kr.get_password(KEYRING_SERVICE, _account_name(p))
-            if val and val.strip():
-                _KEY_CACHE[p] = (val.strip(), "keyring")
-                return _KEY_CACHE[p]
-        except Exception as e:
-            low = str(e).lower()
-            if "access is denied" in low or getattr(e, "winerror", None) == 5:
-                _KEYRING_ACCESS_DENIED = True
+    if p in _KEYRING_CACHE and _KEYRING_CACHE[p]:
+        return _KEYRING_CACHE[p], "keyring"
+    if p not in _KEYRING_CACHE:
+        ok, kr, _ = _backend_info()
+        if ok and kr is not None and not _KEYRING_ACCESS_DENIED:
+            try:
+                val = kr.get_password(KEYRING_SERVICE, _account_name(p))
+                if val and val.strip():
+                    _KEYRING_CACHE[p] = val.strip()
+                    return _KEYRING_CACHE[p], "keyring"
+                _KEYRING_CACHE[p] = ""
+            except Exception as e:
+                low = str(e).lower()
+                if "access is denied" in low or getattr(e, "winerror", None) == 5:
+                    _KEYRING_ACCESS_DENIED = True
+        else:
+            _KEYRING_CACHE[p] = ""
     env_var = PROVIDER_ENV_VARS[p]
     env_val = (os.environ.get(env_var) or "").strip()
     if env_val:
         return env_val, "env"
-    _KEY_CACHE[p] = ("", "none")
-    return _KEY_CACHE[p]
+    return "", "none"
 
 
 def get_api_key(provider: str) -> str:
@@ -110,7 +143,7 @@ def set_api_key(provider: str, key: str) -> dict:
         )
     kr.set_password(KEYRING_SERVICE, acct, cleaned)
     os.environ.pop(PROVIDER_ENV_VARS[p], None)
-    _KEY_CACHE[p] = (cleaned, "keyring")
+    _KEYRING_CACHE[p] = cleaned
     return get_key_status(p)
 
 
@@ -140,7 +173,7 @@ def remove_api_key(provider: str, dotenv_path: Path | None = None) -> dict:
     env_var = PROVIDER_ENV_VARS[p]
     os.environ.pop(env_var, None)
     _strip_env_var_from_dotenv(env_var, dotenv_path=dotenv_path)
-    _KEY_CACHE[p] = ("", "none")
+    _KEYRING_CACHE[p] = ""
     return get_key_status(p)
 
 

@@ -43,14 +43,20 @@ hiddenimports = [
     "pystray",
     "pystray._win32",
     "keyring",
+    "keyring.backends",
     "keyring.backends.Windows",
+    "keyring.backends.fail",
+    "win32ctypes",
+    "win32ctypes.pywin32",
 ]
 
+from PyInstaller.utils.hooks import copy_metadata
 for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "av", "yt_dlp", "chat_downloader", "webview", "pythonnet", "clr_loader", "certifi", "edge_tts", "aiohttp", "cv2", "PIL", "pystray", "keyring"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
     hiddenimports += h
+datas += copy_metadata("keyring")
 
 a = Analysis(
     ["app.py"],

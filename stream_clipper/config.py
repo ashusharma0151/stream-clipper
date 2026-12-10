@@ -81,7 +81,7 @@ prompt = "Yaar ye kya hua! Bhai dekh dekh, are nahi nahi, gaadi utha le."
 [ai]
 enabled = true
 provider = "gemini"
-model = "gemini-2.5-flash"
+model = "gemini-3.5-flash-lite"
 retries = 2
 min_score = 6
 omniroute_url = "http://localhost:20128/v1"
@@ -139,6 +139,14 @@ def load_env():
             continue
         k, v = line.split("=", 1)
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    try:
+        from . import credentials
+        credentials._KEYRING_CACHE.clear()
+    except Exception:
+        pass
+
+
+_RETIRED_GEMINI_MODELS = {"gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"}
 
 
 def load_config(path: Path | None = None) -> SimpleNamespace:
@@ -148,4 +156,6 @@ def load_config(path: Path | None = None) -> SimpleNamespace:
         deep_merge(cfg, tomllib.loads(p.read_text(encoding="utf-8")))
     else:
         p.write_text(DEFAULT_TOML, encoding="utf-8")
+    if cfg.get("ai", {}).get("model") in _RETIRED_GEMINI_MODELS:
+        cfg["ai"]["model"] = "gemini-3.5-flash-lite"
     return to_ns(cfg)

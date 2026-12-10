@@ -1238,6 +1238,13 @@ function renderBackgroundStatus() {
   if (bgSt) {
     bgSt.textContent = `Background status: ${bg.active ? 'Active — ' + bg.summary : 'Idle'}${bg.deferred_count ? ` (${bg.deferred_count} paused while hidden)` : ''}`;
   }
+  const aiEs = S?.editable_settings?.ai;
+  if (aiEs && $('#set-cred-store')) {
+    const cs = aiEs.credential_store || {};
+    $('#set-cred-store').textContent = cs.available
+      ? `Secure credential store: ${cs.label} (keys are never saved in plain text)`
+      : `Credential store notice: ${cs.label || 'Unavailable'}`;
+  }
   const errBox = $('#set-bg-errors');
   if (errBox) {
     const errs = bg.errors || [];
@@ -1294,7 +1301,7 @@ function refreshProviderEditor(esArg) {
     : prov === 'groq' ? (ai.groq_model || 'openai/gpt-oss-20b')
     : prov === 'openrouter' ? (ai.openrouter_model || 'openrouter/free')
     : prov === 'ollama' ? (ai.local_model || 'qwen2.5:3b')
-    : (ai.model || 'gemini-2.5-flash');
+    : (ai.model || 'gemini-3.5-flash-lite');
   $('#set-ai-model').value = curModel;
 
   const models = providerModelsCache[prov] || info.models || [curModel];

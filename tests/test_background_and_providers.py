@@ -113,7 +113,7 @@ class CredentialTests(unittest.TestCase):
 
             with mock.patch.object(cred_mod, "_backend_info", return_value=(True, mem_kr, "TestKeyring")), mock.patch.object(
                 cred_mod, "BASE", tmp
-            ), mock.patch.dict(cred_mod._KEY_CACHE, {}, clear=True), mock.patch.dict(os.environ, {}, clear=False):
+            ), mock.patch.dict(cred_mod._KEYRING_CACHE, {}, clear=True), mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("OMNIROUTE_API_KEY", None)
                 st = cred_mod.set_api_key("omniroute", "omni-secret-token-9876")
                 self.assertTrue(st["configured"])
@@ -140,6 +140,44 @@ class CredentialTests(unittest.TestCase):
         with mock.patch.object(cred_mod, "_backend_info", return_value=(False, None, "FailKeyring")):
             with self.assertRaises(RuntimeError):
                 cred_mod.set_api_key("groq", "gsk_test_123456")
+
+    def test_both_omniroute_and_gemini_keys_and_env_pickup(self):
+        mem_kr = _MemoryKeyring()
+        tmp = Path(tempfile.mkdtemp(prefix="sc_both_"))
+        try:
+            dotenv = tmp / ".env"
+            dotenv.write_text(
+                "GEMINI_API_KEY=AIzaEnvGeminiKey5678\nOMNIROUTE_API_KEY=omni-env-key-9999\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(cred_mod, "_backend_info", return_value=(True, mem_kr, "TestKeyring")), mock.patch.object(
+                cfg_mod, "BASE", tmp
+            ), mock.patch.object(cred_mod, "BASE", tmp), mock.patch.dict(
+                cred_mod._KEYRING_CACHE, {}, clear=True
+            ), mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GEMINI_API_KEY", None)
+                os.environ.pop("OMNIROUTE_API_KEY", None)
+                # Calling get_api_key before load_env() must NOT block subsequent .env pickup
+                self.assertEqual(cred_mod.get_api_key("gemini"), "")
+                self.assertEqual(cred_mod.get_api_key("omniroute"), "")
+                cfg_mod.load_env()
+                self.assertEqual(cred_mod.get_api_key("gemini"), "AIzaEnvGeminiKey5678")
+                self.assertEqual(cred_mod.get_api_key_source("gemini"), "env")
+                self.assertEqual(cred_mod.get_api_key("omniroute"), "omni-env-key-9999")
+                self.assertEqual(cred_mod.get_api_key_source("omniroute"), "env")
+
+                # Storing keyring keys for BOTH providers keeps both independent and preferred over .env
+                cred_mod.set_api_key("gemini", "AIzaKeyringGem1111")
+                cred_mod.set_api_key("omniroute", "omni-keyring-2222")
+                self.assertEqual(cred_mod.get_api_key("gemini"), "AIzaKeyringGem1111")
+                self.assertEqual(cred_mod.get_api_key_source("gemini"), "keyring")
+                self.assertEqual(cred_mod.get_api_key("omniroute"), "omni-keyring-2222")
+                self.assertEqual(cred_mod.get_api_key_source("omniroute"), "keyring")
+        finally:
+            os.environ.pop("GEMINI_API_KEY", None)
+            os.environ.pop("OMNIROUTE_API_KEY", None)
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class BackgroundLifecycleTests(unittest.TestCase):

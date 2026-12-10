@@ -38,8 +38,8 @@ PROVIDER_CATALOG = {
         "requires_key": True,
         "has_base_url": False,
         "default_url": "",
-        "default_model": "gemini-2.5-flash",
-        "models": ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest"],
+        "default_model": "gemini-3.5-flash-lite",
+        "models": ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"],
         "free_tier_note": "Free tier via Google AI Studio (dynamic RPM/RPD limits per project; free-tier prompts may be used by Google to improve products). Supports audio + text.",
     },
     "groq": {
@@ -123,6 +123,8 @@ def _classify_ai_error(provider: str, exc: Exception, model: str = "", extra_sec
         return AIProviderError("invalid_key", f"Invalid or unauthorized API key for {pname}. Check or update your key.")
     if any(k in low for k in ("429", "rate limit", "rate_limit", "quota", "resource_exhausted", "too many requests")):
         return AIProviderError("rate_limit", f"Rate limit reached on {pname}. Wait a moment or switch provider/model.")
+    if "503" in low or "high demand" in low or ("unavailable" in low and "model" not in low):
+        return AIProviderError("rate_limit", f"{pname} is temporarily busy (high demand). Try again shortly or pick another model.")
     if ("model" in low and any(k in low for k in ("not found", "does not exist", "unavailable", "not supported"))) or "404" in low:
         m_lbl = f" '{model}'" if model else ""
         return AIProviderError("unavailable_model", f"Model{m_lbl} is unavailable on {pname}. Refresh models or pick another model.")
@@ -352,10 +354,20 @@ def ensure_ollama(cfg):
             pass
 
 
+def _normalize_openai_base_url(url: str) -> str:
+    u = (url or "").strip().rstrip("/")
+    if not u:
+        return u
+    parsed = urlparse(u)
+    if not parsed.path or parsed.path == "/":
+        return u + "/v1"
+    return u
+
+
 def _provider_config(cfg, provider: str) -> tuple[str, str]:
     p = (provider or "gemini").strip().lower()
     if p == "omniroute":
-        url = (getattr(cfg.ai, "omniroute_url", "") or PROVIDER_CATALOG["omniroute"]["default_url"]).strip()
+        url = _normalize_openai_base_url(getattr(cfg.ai, "omniroute_url", "") or PROVIDER_CATALOG["omniroute"]["default_url"])
         mdl = (getattr(cfg.ai, "omniroute_model", "") or PROVIDER_CATALOG["omniroute"]["default_model"]).strip()
         return url, mdl
     if p == "groq":
@@ -457,6 +469,8 @@ def list_provider_models(cfg, provider: str, api_key: str = "", base_url: str = 
     defaults = list(info["models"])
     def_url, _ = _provider_config(cfg, p)
     url = (base_url or def_url).strip()
+    if p == "omniroute":
+        url = _normalize_openai_base_url(url)
     key = (api_key or (get_api_key(p) if info["requires_key"] else "")).strip()
 
     if p == "ollama":
@@ -478,7 +492,13 @@ def list_provider_models(cfg, provider: str, api_key: str = "", base_url: str = 
             for m in client.models.list():
                 name = str(getattr(m, "name", "") or "").replace("models/", "")
                 actions = getattr(m, "supported_actions", None) or []
-                if name.startswith("gemini-") and (not actions or "generateContent" in actions):
+                if (
+                    name.startswith("gemini-")
+                    and "image" not in name
+                    and "embedding" not in name
+                    and "nano-banana" not in name
+                    and (not actions or "generateContent" in actions)
+                ):
                     found.append(name)
             merged = list(dict.fromkeys([*defaults, *found[:20]]))
             return merged
@@ -516,6 +536,8 @@ def test_provider_connection(cfg, provider: str, model: str = "", api_key: str =
     info = PROVIDER_CATALOG[p]
     def_url, def_model = _provider_config(cfg, p)
     eff_url = (base_url or def_url).strip()
+    if p == "omniroute":
+        eff_url = _normalize_openai_base_url(eff_url)
     eff_model = (model or def_model).strip()
     eff_key = (api_key or (get_api_key(p) if info["requires_key"] else "")).strip()
 
