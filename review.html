@@ -683,7 +683,8 @@ canvas{display:block;width:100%;height:155px}
 
       <div class="card">
         <h3>AI Provider &amp; Secure Credentials</h3>
-        <div class="sub" id="set-cred-store" style="margin-bottom:8px">Credential store: checking...</div>
+        <div class="sub" id="set-cred-store" style="margin-bottom:6px">Credential store: checking...</div>
+        <div class="pill-row" id="set-keys-overview" style="margin-bottom:10px"></div>
         <div class="st-grid2">
           <div class="st-field">
             <label>Active AI Provider</label>
@@ -1244,6 +1245,7 @@ function renderBackgroundStatus() {
     $('#set-cred-store').textContent = cs.available
       ? `Secure credential store: ${cs.label} (keys are never saved in plain text)`
       : `Credential store notice: ${cs.label || 'Unavailable'}`;
+    syncProviderKeyBadges(aiEs);
   }
   const errBox = $('#set-bg-errors');
   if (errBox) {
@@ -1276,6 +1278,35 @@ function renderModelsView() {
   `;
 }
 
+function syncProviderKeyBadges(aiArg) {
+  const ai = aiArg || S?.editable_settings?.ai;
+  if (!ai) return;
+  const prov = $('#set-ai-provider')?.value || ai.provider || 'gemini';
+  const catalog = ai.providers || {};
+  const info = catalog[prov] || {};
+  const keys = ai.keys || {};
+  const keyInfo = keys[prov] || {};
+  if (info.requires_key !== false && $('#set-key-status')) {
+    $('#set-key-status').textContent = keyInfo.configured
+      ? `Stored: ${keyInfo.masked} (${keyInfo.source})`
+      : 'No key stored';
+    $('#set-key-status').style.color = keyInfo.configured ? 'var(--ok)' : 'var(--warn)';
+    $('#b-key-remove').disabled = !keyInfo.configured;
+  }
+  const ov = $('#set-keys-overview');
+  if (ov) {
+    const order = ['omniroute', 'gemini', 'groq', 'openrouter'];
+    ov.innerHTML = order.map(pid => {
+      const pinfo = catalog[pid] || {label: pid};
+      const k = keys[pid] || {};
+      const active = pid === prov;
+      const status = k.configured ? k.masked : 'Not set';
+      const dotCol = k.configured ? 'var(--ok)' : '#4b586b';
+      return `<button class="pill-btn" type="button" data-pickprov="${pid}" aria-pressed="${active}" style="padding:4px 9px;font-size:11.5px;display:inline-flex;align-items:center;gap:6px"><span class="dot" style="background:${dotCol}"></span><span><b>${esc(pinfo.label || pid)}</b> <small>${esc(status)}</small></span></button>`;
+    }).join('');
+  }
+}
+
 function refreshProviderEditor(esArg) {
   const es = esArg || S?.editable_settings;
   if (!es) return;
@@ -1283,7 +1314,6 @@ function refreshProviderEditor(esArg) {
   const prov = $('#set-ai-provider').value || ai.provider || 'gemini';
   const catalog = ai.providers || {};
   const info = catalog[prov] || {};
-  const keyInfo = (ai.keys || {})[prov] || {};
   const cs = ai.credential_store || {};
 
   $('#set-cred-store').textContent = cs.available
@@ -1312,13 +1342,7 @@ function refreshProviderEditor(esArg) {
 
   const reqKey = info.requires_key !== false;
   $('#set-key-row').hidden = !reqKey;
-  if (reqKey) {
-    $('#set-key-status').textContent = keyInfo.configured
-      ? `Stored: ${keyInfo.masked} (${keyInfo.source})`
-      : 'No key stored';
-    $('#set-key-status').style.color = keyInfo.configured ? 'var(--ok)' : 'var(--warn)';
-    $('#b-key-remove').disabled = !keyInfo.configured;
-  }
+  syncProviderKeyBadges(ai);
 }
 
 function populateSettingsForm(es) {
@@ -1352,7 +1376,18 @@ function populateSettingsForm(es) {
   renderBackgroundStatus();
 }
 
-$('#set-ai-provider').onchange = () => refreshProviderEditor();
+$('#set-ai-provider').onchange = () => {
+  $('#set-ai-key').value = '';
+  $('#set-ai-msg').textContent = '';
+  $('#set-ai-msg').className = 'jobmsg';
+  refreshProviderEditor();
+};
+$('#set-keys-overview').addEventListener('click', e => {
+  const b = e.target.closest('[data-pickprov]');
+  if (!b) return;
+  $('#set-ai-provider').value = b.dataset.pickprov;
+  $('#set-ai-provider').onchange();
+});
 $('#set-ai-model-sel').onchange = () => { $('#set-ai-model').value = $('#set-ai-model-sel').value; };
 
 $('#b-key-save').onclick = async () => {
@@ -1399,19 +1434,30 @@ $('#b-ai-refresh').onclick = async () => {
 
 $('#b-ai-test').onclick = async () => {
   const prov = $('#set-ai-provider').value;
+  const typedKey = $('#set-ai-key').value.trim();
   const m = $('#set-ai-msg'); m.className = 'jobmsg'; m.textContent = 'Testing connection...';
   try {
     const r = await post('/api/ai/test', {
       provider: prov,
       model: $('#set-ai-model').value.trim(),
-      api_key: $('#set-ai-key').value.trim(),
+      api_key: typedKey,
       base_url: $('#set-ai-url').value.trim(),
     });
     if (r.models && r.models.length) {
       providerModelsCache[prov] = r.models;
-      refreshProviderEditor();
     }
-    m.textContent = r.message || 'Connection OK.';
+    let msg = r.message || 'Connection OK.';
+    if (typedKey) {
+      try {
+        const sv = await post('/api/ai/key', {provider: prov, api_key: typedKey});
+        $('#set-ai-key').value = '';
+        if (S?.editable_settings?.ai?.keys) S.editable_settings.ai.keys = sv.keys;
+        msg = `${msg} Key saved (${sv.key.masked}).`;
+        poll();
+      } catch {}
+    }
+    refreshProviderEditor();
+    m.textContent = msg;
   } catch (e) { m.className = 'jobmsg bad'; m.textContent = e.message; }
 };
 

@@ -394,21 +394,39 @@ class ProviderAndApiTests(unittest.TestCase):
                 srv = srv_mod.start_server(app, open_browser=False, port=0)
                 base = f"http://127.0.0.1:{srv.server_address[1]}"
                 try:
-                    # Save OmniRoute key via /api/ai/key
-                    req = urllib.request.Request(
-                        f"{base}/api/ai/key",
-                        data=json.dumps({"provider": "omniroute", "api_key": "omni-secret-xyz987"}).encode("utf-8"),
+                    # Save keys for ALL dialog-box providers via /api/ai/key
+                    sample_keys = {
+                        "omniroute": "omni-secret-xyz987",
+                        "gemini": "AQ.TestGeminiKey1234",
+                        "groq": "gsk_test_groq_key_5678",
+                        "openrouter": "sk-or-v1-test-key-4321",
+                    }
+                    for prov_id, raw_k in sample_keys.items():
+                        req = urllib.request.Request(
+                            f"{base}/api/ai/key",
+                            data=json.dumps({"provider": prov_id, "api_key": raw_k}).encode("utf-8"),
+                            method="POST",
+                        )
+                        res = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+                        self.assertTrue(res["ok"])
+                        self.assertEqual(res["key"]["masked"], "••••••••" + raw_k[-4:])
+
+                    # /api/state exposes all 4 masked keys and never leaks any raw key
+                    st_raw = urllib.request.urlopen(f"{base}/api/state", timeout=15).read().decode("utf-8")
+                    for prov_id, raw_k in sample_keys.items():
+                        self.assertNotIn(raw_k, st_raw)
+                    st = json.loads(st_raw)
+                    for prov_id, raw_k in sample_keys.items():
+                        self.assertEqual(st["editable_settings"]["ai"]["keys"][prov_id]["masked"], "••••••••" + raw_k[-4:])
+
+                    # Test /api/ai/test with OmniRoute stored key
+                    req_test = urllib.request.Request(
+                        f"{base}/api/ai/test",
+                        data=json.dumps({"provider": "omniroute", "model": "auto", "base_url": self.mock_url}).encode("utf-8"),
                         method="POST",
                     )
-                    res = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
-                    self.assertTrue(res["ok"])
-                    self.assertEqual(res["key"]["masked"], "••••••••z987")
-
-                    # /api/state never leaks raw key
-                    st_raw = urllib.request.urlopen(f"{base}/api/state", timeout=15).read().decode("utf-8")
-                    self.assertNotIn("omni-secret-xyz987", st_raw)
-                    st = json.loads(st_raw)
-                    self.assertEqual(st["editable_settings"]["ai"]["keys"]["omniroute"]["masked"], "••••••••z987")
+                    res_test = json.loads(urllib.request.urlopen(req_test, timeout=10).read().decode("utf-8"))
+                    self.assertTrue(res_test["ok"], res_test)
 
                     # /api/settings/save persists provider/tray settings without keys in config.toml
                     req_save = urllib.request.Request(
@@ -422,17 +440,19 @@ class ProviderAndApiTests(unittest.TestCase):
                     res_save = json.loads(urllib.request.urlopen(req_save, timeout=5).read().decode("utf-8"))
                     self.assertTrue(res_save["ok"])
                     toml_txt = (tmp / "config.toml").read_text(encoding="utf-8")
-                    self.assertNotIn("omni-secret-xyz987", toml_txt)
+                    for raw_k in sample_keys.values():
+                        self.assertNotIn(raw_k, toml_txt)
                     self.assertIn("tray_enabled = true", toml_txt)
 
-                    # Remove key via /api/ai/key/remove
-                    req_rm = urllib.request.Request(
-                        f"{base}/api/ai/key/remove",
-                        data=json.dumps({"provider": "omniroute"}).encode("utf-8"),
-                        method="POST",
-                    )
-                    res_rm = json.loads(urllib.request.urlopen(req_rm, timeout=5).read().decode("utf-8"))
-                    self.assertFalse(res_rm["key"]["configured"])
+                    # Remove all keys via /api/ai/key/remove
+                    for prov_id in sample_keys:
+                        req_rm = urllib.request.Request(
+                            f"{base}/api/ai/key/remove",
+                            data=json.dumps({"provider": prov_id}).encode("utf-8"),
+                            method="POST",
+                        )
+                        res_rm = json.loads(urllib.request.urlopen(req_rm, timeout=5).read().decode("utf-8"))
+                        self.assertFalse(res_rm["key"]["configured"])
                 finally:
                     app.shutdown()
                     srv.shutdown()

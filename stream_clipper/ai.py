@@ -433,20 +433,16 @@ def _openai_chat_text(
             # Retry once without response_format if the routed model doesn't support json_object mode
             if use_rf and he.code == 400:
                 try:
-                    err_txt = he.read().decode("utf-8", "replace").lower()
+                    err_txt = he.read().decode("utf-8", "replace")
                 except Exception:
                     err_txt = ""
-                if "response_format" in err_txt or "json_object" in err_txt:
-                    continue
-                # Reconstruct HTTPError-like info via AIProviderError
-                err = AIProviderError("other", f"HTTP 400: {sanitize_error(err_txt[:220], (api_key,))}")
-                if "api key" in err_txt or "unauthorized" in err_txt:
-                    err = AIProviderError("invalid_key", f"Invalid or unauthorized API key for {_provider_display(provider)}.")
-                elif "model" in err_txt and ("not found" in err_txt or "does not exist" in err_txt or "invalid" in err_txt):
-                    err = AIProviderError("unavailable_model", f"Model '{model}' is unavailable on {_provider_display(provider)}.")
-                if err.kind == "invalid_key":
+                low_err = err_txt.lower()
+                if "api key" in low_err or "unauthorized" in low_err:
                     _BAD_KEYS.setdefault(provider, set()).add(api_key)
-                raise err
+                    raise AIProviderError("invalid_key", f"Invalid or unauthorized API key for {_provider_display(provider)}.")
+                if "model" in low_err and ("not found" in low_err or "does not exist" in low_err):
+                    raise AIProviderError("unavailable_model", f"Model '{model}' is unavailable on {_provider_display(provider)}.")
+                continue
             cerr = _classify_ai_error(provider, he, model=model, extra_secret=api_key)
             if cerr.kind == "invalid_key":
                 _BAD_KEYS.setdefault(provider, set()).add(api_key)
@@ -511,17 +507,15 @@ def list_provider_models(cfg, provider: str, api_key: str = "", base_url: str = 
         req = urllib.request.Request(url.rstrip("/") + "/models", headers=_openai_headers(p, key))
         with urllib.request.urlopen(req, timeout=8) as r:
             body = json.loads(r.read().decode("utf-8"))
-        rows = body.get("data") or []
+        rows = body.get("data") or body.get("models") or []
         if p == "openrouter":
             free_ids = []
             for row in rows:
                 mid = str(row.get("id") or "")
-                pr = row.get("pricing") or {}
-                if mid == "openrouter/free" or mid.endswith(":free") or (str(pr.get("prompt")) == "0" and str(pr.get("completion")) == "0"):
-                    if mid:
-                        free_ids.append(mid)
+                if mid == "openrouter/free" or mid.endswith(":free"):
+                    free_ids.append(mid)
             return list(dict.fromkeys(["openrouter/free", *sorted(free_ids)[:40]]))
-        ids = [str(r.get("id") or "") for r in rows if r.get("id")]
+        ids = [str(r.get("id") or r.get("name") or "") for r in rows if (r.get("id") or r.get("name"))]
         if p == "omniroute":
             return list(dict.fromkeys(["auto", *ids[:60]]))
         return ids[:40] or defaults
