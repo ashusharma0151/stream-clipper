@@ -154,13 +154,27 @@ def _cuda_usable() -> bool:
     return True
 
 
+_DEFAULT_HINGLISH_PROMPT = "Bhai, yaar, sorry, chalo, arre."
+_LEGACY_HINGLISH_PROMPT = "Yaar ye kya hua! Bhai dekh dekh, are nahi nahi, gaadi utha le."
+
+
 def whisper_language(cfg):
     lang = cfg.stream.language.lower()
     if lang == "hinglish":
-        key = get_api_key("gemini")
-        have_ai = cfg.ai.enabled and ((bool(key) and key not in _BAD_KEYS.get("gemini", set())) or cfg.ai.local_enabled)
-        return "hi" if have_ai else "en"
+        # Using "en" + Roman Hinglish prompt keeps Whisper in Latin script so mixed Hindi/English decodes cleanly without Urdu/Devanagari drift
+        return "en"
     return {"hindi": "hi", "english": "en"}.get(lang, lang)
+
+
+def whisper_initial_prompt(cfg) -> str | None:
+    """Return a script-matched Whisper prompt that avoids legacy prompt echoing."""
+    raw = str(getattr(getattr(cfg, "whisper", None), "prompt", "") or "").strip()
+    lang = getattr(getattr(cfg, "stream", None), "language", "").lower()
+    if lang == "hinglish":
+        if not raw or raw == _LEGACY_HINGLISH_PROMPT or has_devanagari(raw):
+            return _DEFAULT_HINGLISH_PROMPT
+        return raw
+    return raw or None
 
 
 def _load_whisper_model(size: str, device: str, ctype: str):
@@ -209,16 +223,33 @@ def transcribe(cfg, media: Path) -> list[dict]:
         is_cpu = getattr(getattr(model, "model", None), "device", "cpu") == "cpu" or _CUDA_DISABLED or force_cpu
         beam = 2 if is_cpu else 5
         try:
+            min_prob = float(getattr(getattr(cfg, "whisper", None), "min_word_prob", 0.30) or 0.30)
             segs, _ = model.transcribe(
                 pcm, word_timestamps=True, language=whisper_language(cfg),
-                initial_prompt=cfg.whisper.prompt or None, vad_filter=True, beam_size=beam,
+                initial_prompt=whisper_initial_prompt(cfg), vad_filter=True, beam_size=beam,
+                condition_on_previous_text=False,
             )
             words = []
+            hinglish_mode = getattr(getattr(cfg, "stream", None), "language", "").lower() == "hinglish"
             for s in segs:
+                seg_avg_lp = float(getattr(s, "avg_logprob", 0.0) or 0.0)
+                seg_no_speech = float(getattr(s, "no_speech_prob", 0.0) or 0.0)
+                if seg_no_speech > 0.85 and seg_avg_lp < -1.1:
+                    continue
                 for w in (s.words or []):
-                    t = w.word.strip()
-                    if t:
-                        words.append({"start": float(w.start), "end": float(w.end), "text": t})
+                    t = (w.word or "").replace("\ufffd", "").strip()
+                    if not t:
+                        continue
+                    prob = float(getattr(w, "probability", 1.0) if getattr(w, "probability", None) is not None else 1.0)
+                    if prob < min_prob:
+                        continue
+                    if hinglish_mode:
+                        if has_devanagari(t):
+                            t = transliterate_to_hinglish(t)
+                        # Drop stray Urdu/Arabic tokens on low-resource CPU models if clean Hinglish desired
+                        if re.search(r"[\u0600-\u06FF]", t):
+                            continue
+                    words.append({"start": float(w.start), "end": float(w.end), "text": t, "prob": round(prob, 3)})
             return words
         except Exception as e:
             err_l = str(e).lower()
@@ -312,9 +343,43 @@ def parse_ai_json(text: str) -> dict:
         if not m:
             raise
         out = json.loads(m.group(0))
+    if isinstance(out, list):
+        out = out[0] if out and isinstance(out[0], dict) else {}
     if "score" in out:
         out["score"] = max(1, min(10, int(round(float(out.get("score", 5))))))
     return out
+
+
+def parse_ai_json_list(text: str) -> list[dict]:
+    """Parse an AI JSON list response (either top-level array or wrapper object)."""
+    txt = re.sub(r"^```(?:json)?|```$", "", (text or "").strip(), flags=re.M).strip()
+    parsed = None
+    try:
+        parsed = json.loads(txt)
+    except json.JSONDecodeError:
+        m_arr = re.search(r"\[.*\]", txt, flags=re.S)
+        if m_arr:
+            parsed = json.loads(m_arr.group(0))
+        else:
+            m_obj = re.search(r"\{.*\}", txt, flags=re.S)
+            if not m_obj:
+                raise
+            parsed = json.loads(m_obj.group(0))
+    if isinstance(parsed, dict):
+        for k in ("clips", "moments", "results", "picks", "items", "data"):
+            if isinstance(parsed.get(k), list):
+                parsed = parsed[k]
+                break
+        else:
+            for v in parsed.values():
+                if isinstance(v, list):
+                    parsed = v
+                    break
+            else:
+                parsed = [parsed] if parsed else []
+    if not isinstance(parsed, list):
+        return []
+    return [row for row in parsed if isinstance(row, dict)]
 
 
 def _find_ollama() -> str | None:
@@ -604,15 +669,22 @@ def test_provider_connection(cfg, provider: str, model: str = "", api_key: str =
         }
 
 
-def ollama_chat_json(cfg, prompt: str, model_override: str = "", url_override: str = "") -> dict:
+def ollama_chat_json(
+    cfg,
+    prompt: str,
+    model_override: str = "",
+    url_override: str = "",
+    num_ctx: int = 2048,
+    num_predict: int = 256,
+) -> dict | list:
     import urllib.error
     import urllib.request
     ensure_ollama(cfg)
     base = (url_override or cfg.ai.local_url).rstrip("/")
     model = model_override or cfg.ai.local_model
-    timeout_s = max(30, min(int(cfg.ai.local_timeout), 90))
+    timeout_s = max(30, min(int(cfg.ai.local_timeout), 120))
     for num_gpu in (None, 0):
-        opts = {"temperature": 0.4, "num_ctx": 2048, "num_predict": 256}
+        opts = {"temperature": 0.4, "num_ctx": num_ctx, "num_predict": num_predict}
         if num_gpu is not None:
             opts["num_gpu"] = num_gpu
         payload = {"model": model, "stream": False, "format": "json", "options": opts,
@@ -622,6 +694,9 @@ def ollama_chat_json(cfg, prompt: str, model_override: str = "", url_override: s
         try:
             with urllib.request.urlopen(req, timeout=timeout_s) as r:
                 body = json.loads(r.read().decode("utf-8"))
+            txt = body["message"]["content"]
+            return json.loads(re.sub(r"^```(?:json)?|```$", "", (txt or "").strip(), flags=re.M).strip())
+        except json.JSONDecodeError:
             return parse_ai_json(body["message"]["content"])
         except urllib.error.HTTPError as he:
             if he.code >= 500 and num_gpu is None:
@@ -692,14 +767,45 @@ def openai_compatible_analyze(cfg, provider: str, item, words, dur, options: dic
     return _normalize_hinglish(cfg, out)
 
 
+def _normalize_words_for_cfg(cfg, words: list[dict]) -> list[dict]:
+    if not words or getattr(getattr(cfg, "stream", None), "language", "").lower() != "hinglish":
+        return words
+    out = []
+    for w in words:
+        txt = str(w.get("text") or "").strip()
+        if not txt:
+            continue
+        if has_devanagari(txt):
+            txt = transliterate_to_hinglish(txt)
+        out.append({**w, "text": txt})
+    return out
+
+
 def analyze_clip_ai(cfg, media: Path, item, words: list[dict], dur: float, options: dict | None = None) -> tuple[dict, str, list[dict]]:
     """Run the configured AI provider with clean error lamps and fallback to Ollama/heuristic."""
+    pre_reranked = bool(item.get("ai_reranked") and item.get("title") and item.get("score"))
+    norm_words = _normalize_words_for_cfg(cfg, words)
+
     if not cfg.ai.enabled:
-        return heuristic(cfg, item, options=options), "built-in", words
+        return heuristic(cfg, item, words=norm_words, options=options), str(item.get("score_source") or "built-in"), norm_words
 
     provider = (getattr(cfg.ai, "provider", "gemini") or "gemini").strip().lower()
     if provider not in PROVIDER_CATALOG:
         provider = "gemini"
+
+    def _merge_curated(ai_out: dict, src: str) -> tuple[dict, str, list[dict]]:
+        cleaned_words = apply_ai_words(cfg, norm_words, ai_out)
+        if pre_reranked:
+            merged = {
+                **ai_out,
+                "score": max(1, min(10, int(item["score"]))),
+                "title": str(item["title"])[:50],
+                "hashtags": item.get("hashtags") or ai_out.get("hashtags") or [],
+                "mood": item.get("category") or ai_out.get("mood") or "other",
+                "reason": item.get("why") or item.get("reason") or ai_out.get("reason") or "",
+            }
+            return merged, str(item.get("score_source") or src), cleaned_words
+        return ai_out, src, cleaned_words
 
     if provider != "ollama":
         try:
@@ -707,33 +813,33 @@ def analyze_clip_ai(cfg, media: Path, item, words: list[dict], dur: float, optio
                 if not get_api_key("gemini"):
                     lamp("ai", "warn", "no Gemini key configured")
                 else:
-                    ai = gemini_analyze(cfg, media, item, words, dur, options=options)
+                    ai = gemini_analyze(cfg, media, item, norm_words, dur, options=options)
                     lamp("ai", "ok", f"{cfg.ai.model}")
-                    return ai, "gemini", apply_ai_words(cfg, words, ai)
+                    return _merge_curated(ai, "gemini")
             else:
                 if not get_api_key(provider):
                     lamp("ai", "warn", f"no {_provider_display(provider)} key configured")
                 else:
                     _, mdl = _provider_config(cfg, provider)
-                    ai = openai_compatible_analyze(cfg, provider, item, words, dur, options=options)
+                    ai = openai_compatible_analyze(cfg, provider, item, norm_words, dur, options=options)
                     lamp("ai", "ok", f"{_provider_display(provider)}: {mdl}")
-                    return ai, provider, apply_ai_words(cfg, words, ai)
+                    return _merge_curated(ai, provider)
         except Exception as e:
             lamp("ai", "bad", str(e)[:60])
             log(f"{_provider_display(provider)} failed, trying fallback: {sanitize_error(str(e))[:160]}")
 
     if cfg.ai.local_enabled or provider == "ollama":
         try:
-            ai = local_analyze(cfg, item, words, dur, options=options)
+            ai = local_analyze(cfg, item, norm_words, dur, options=options)
             label = "local model" if provider != "ollama" else "ollama"
             lamp("ai", "ok" if provider == "ollama" else "warn", f"local model {cfg.ai.local_model}")
             log(f"local model answered ({cfg.ai.local_model})")
-            return ai, label, apply_ai_words(cfg, words, ai)
+            return _merge_curated(ai, label)
         except Exception as e:
             lamp("ai", "bad", "no AI answered")
             log(f"local model failed ({sanitize_error(str(e))[:120]}). Using the built-in score.")
 
-    return heuristic(cfg, item, options=options), "built-in", words
+    return heuristic(cfg, item, words=norm_words, options=options), str(item.get("score_source") or "built-in"), norm_words
 
 
 def ai_text_json(cfg, prompt: str, temperature: float = 0.3) -> tuple[dict, str]:
@@ -809,14 +915,235 @@ def ai_text_reply(cfg, prompt: str, temperature: float = 0.4) -> tuple[str, str]
     raise AIProviderError("other", "No AI provider answered.")
 
 
-def heuristic(cfg, item, options: dict | None = None) -> dict:
-    kinds = item["kinds"]
-    score = 7 if "manual" in kinds else 3 + 2 * (len(kinds) - 1) + min(2, max(0, item["strength"] - 1)) + 1
-    g = cfg.stream.game
-    title = (f"{g}: chat went crazy" if "chat" in kinds else f"{g}: huge reaction" if "shout" in kinds
-             else f"{g}: wild moment")
-    return {"score": max(1, min(10, int(round(score)))), "title": title, "hashtags": [g.replace(" ", ""), "shorts", "gaming"],
-            "mood": "other", "reason": "Built-in score from the triggers (add a Gemini key or Ollama for a real rating)."}
+def build_moment_rerank_prompt(cfg, candidates: list[dict], top_n: int = 8, options: dict | None = None) -> str:
+    """Embed PART B viral clip editor prompt with formatted candidate moments."""
+    opts = options or {}
+    game = getattr(getattr(cfg, "stream", None), "game", "Game") or "Game"
+    ai_inst = str(opts.get("ai_instructions") or "").strip()
+
+    lines = [
+        "You are an expert short-form clip editor for gaming livestreams. Find moments most likely to go viral as YouTube Shorts / Instagram Reels (30-60s), like a human editor — NOT just the loudest moments.",
+        "Inputs: candidate moments with timestamps, category, transcript snippet (Hindi/Hinglish/English; [हंसी]=laughter, [चीख]=screaming), loudness peaks, chat spikes, most-replayed heatmap values.",
+        "Categories: FUNNY, GETTING CAUGHT, ACCIDENT, FIGHT/ACTION, MISSION FAIL, REACTION.",
+        'Score 1-10 by: hook in first 3 seconds; complete story arc (setup -> chaos -> payoff); emotion intensity (laugh/scream markers, panic repeats like "sorry sorry bhai", "भागो भागो"); quotable lines ("maine kiya kya?"); visual payoff on screen; heatmap/chat confirmation (weight heavily).',
+        "Penalise: menus, map screens, shopping, empty driving, long explanations, repeated similar moments, content needing heavy censoring.",
+        f"Rules: return top {top_n}; max 2 per category; spread across the stream; min 90s apart; clip starts 5-10s before the trigger, ends on payoff, 30-60s total.",
+        'Return ONLY a JSON list: [{"start_seconds":5520,"end_seconds":5580,"category":"getting_caught","score":9,"title":"Caught at the Airport With a Gun 😂 GTA 6","hook":"Guard stops him at airport security","why":"Panic apology, gun realisation, quotable line — complete funny story","transcript_snippet":"sorry sorry bhai... maine kiya kya?","needs_censoring":false}]',
+        "Title rules: under 50 characters, curiosity + emotion, include game name, 1 emoji max, no undelivered clickbait.",
+        "GREAT examples: 1:32:10 getting_caught 9 (airport guard, gun realisation); 1:10:16 mission_fail 8 (clone key); 0:10:07 accident 8 (crash+police); 1:12:20 funny 7 (water fall scream).",
+        "BAD examples: loud shouting on map/menu; driving with no event; same joke 3 times (keep best only).",
+        f"\nGame name to include in titles: {game}",
+    ]
+    if ai_inst:
+        lines.append(f"Creator preference: {ai_inst}")
+    lines.append("\nCandidates:")
+    for i, c in enumerate(candidates[:30], 1):
+        t = float(c.get("t") or 0.0)
+        win = c.get("win") or (max(0.0, t - 12.0), t + 32.0)
+        m, s = divmod(int(t), 60)
+        h, m = divmod(m, 60)
+        ts = f"{h}:{m:02d}:{s:02d}"
+        snip = (c.get("snippet") or c.get("snippet_hinglish") or "").replace("\n", " ")[:220]
+        terms = ", ".join(c.get("matched_terms") or []) or "-"
+        lines.append(
+            f"{i}. [{ts}] ({t:.0f}s, window {win[0]:.0f}-{win[1]:.0f}s) "
+            f"cat={c.get('category','panic')} hits=[{terms}] "
+            f"loud={c.get('audio_peak',0):.1f} chat={c.get('chat_peak',0):.1f} "
+            f"heatmap={c.get('heatmap',0):.2f} :: {snip}"
+        )
+    return "\n".join(lines)
+
+
+def _call_ai_text_for_list(cfg, prompt: str, temperature: float = 0.25) -> tuple[str, str]:
+    """Send moment-reranking prompt via active provider (Gemini/OpenAI-compat/Ollama)."""
+    provider = (getattr(cfg.ai, "provider", "gemini") or "gemini").strip().lower()
+    if cfg.ai.enabled and provider == "gemini":
+        key = get_api_key("gemini")
+        if key and key not in _BAD_KEYS.get("gemini", set()):
+            try:
+                from google import genai
+                from google.genai import types
+                client = genai.Client(api_key=key)
+                r = client.models.generate_content(
+                    model=cfg.ai.model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=temperature),
+                )
+                return r.text or "[]", "gemini"
+            except Exception as e:
+                cerr = _classify_ai_error("gemini", e, model=cfg.ai.model, extra_secret=key)
+                if cerr.kind == "invalid_key":
+                    _BAD_KEYS.setdefault("gemini", set()).add(key)
+                log(f"Gemini moment re-ranking failed, checking fallback: {sanitize_error(str(e), (key,))[:120]}")
+    elif cfg.ai.enabled and provider in ("omniroute", "groq", "openrouter"):
+        key = get_api_key(provider)
+        base_url, mdl = _provider_config(cfg, provider)
+        if key and key not in _BAD_KEYS.get(provider, set()):
+            try:
+                txt = _openai_chat_text(
+                    provider, base_url, key, mdl, prompt,
+                    temperature=temperature, json_mode=False, timeout=55,
+                )
+                return txt, provider
+            except Exception as e:
+                log(f"{_provider_display(provider)} moment re-ranking failed, checking fallback: {sanitize_error(str(e), (key,))[:120]}")
+
+    if cfg.ai.enabled and (cfg.ai.local_enabled or provider == "ollama"):
+        res = ollama_chat_json(cfg, prompt, num_ctx=4096, num_predict=2048)
+        return json.dumps(res, ensure_ascii=False), "ollama"
+    raise AIProviderError("other", "No AI provider available for moment re-ranking")
+
+
+def ai_rerank_moments(
+    cfg,
+    candidates: list[dict],
+    dur: float,
+    top_n: int = 8,
+    options: dict | None = None,
+) -> tuple[list[dict], str]:
+    """Use configured AI (Gemini/OpenAI-compat/Ollama) with PART B prompt, falling back cleanly."""
+    from .moments import (
+        calibrate_candidate_scores,
+        fallback_title_and_hook,
+        normalize_category,
+        select_diverse_moments,
+    )
+
+    if not candidates:
+        return [], "built-in"
+
+    game = getattr(getattr(cfg, "stream", None), "game", "GTA 6") or "GTA 6"
+    lang = getattr(getattr(cfg, "stream", None), "language", "hinglish") or "hinglish"
+    total_dur = max(float(dur or 0.0), max((float(c.get("t") or 0.0) for c in candidates), default=0.0))
+
+    # Build normalized fallback pool first (used directly if AI off/unavailable or to top up partial lists)
+    fallback_pool: list[dict] = []
+    calibrate_candidate_scores(candidates)
+    for c in candidates:
+        title, hook, why = fallback_title_and_hook(c, game=game, language=lang)
+        fc = {
+            **c,
+            "title": title,
+            "hook": hook,
+            "why": why,
+            "reason": why,
+            "hashtags": [game.replace(" ", ""), normalize_category(c.get("category")).replace("_", ""), "shorts"],
+            "score_source": "built-in",
+            "ai_reranked": False,
+        }
+        fallback_pool.append(fc)
+
+    if not getattr(getattr(cfg, "ai", None), "enabled", True):
+        picks = select_diverse_moments(fallback_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=2)
+        return picks, "built-in"
+
+    ai_picks: list[dict] = []
+    src_label = "built-in"
+    try:
+        prompt = build_moment_rerank_prompt(cfg, candidates[:30], top_n=top_n, options=options)
+        raw_txt, src_label = _call_ai_text_for_list(cfg, prompt)
+        rows = parse_ai_json_list(raw_txt)
+        for row in rows:
+            try:
+                ss = float(row.get("start_seconds"))
+                ee = float(row.get("end_seconds"))
+            except (TypeError, ValueError):
+                continue
+            if total_dur > 0:
+                ss = max(0.0, min(total_dur - 15.0, ss))
+                ee = max(ss + 25.0, min(total_dur, ee))
+            if ee - ss > 65.0:
+                ee = ss + 58.0
+            center = round((ss + ee) / 2.0, 1)
+            cat = normalize_category(row.get("category"))
+            title = re.sub(r"\s+", " ", str(row.get("title") or "")).strip()
+            if lang.lower() == "hinglish" and has_devanagari(title):
+                title = transliterate_to_hinglish(title)
+            title = title[:50].strip() or f"Highlight 🔥 {game}"[:50]
+            try:
+                sc = max(1, min(10, int(round(float(row.get("score", 7))))))
+            except (TypeError, ValueError):
+                sc = 7
+            # Inherit nearest matching candidate metadata (kinds/detail/heatmap) if within 75s
+            nearest = min(candidates, key=lambda c: abs(float(c.get("t") or 0.0) - center))
+            near_match = nearest if abs(float(nearest.get("t") or 0.0) - center) <= 75.0 else {}
+            hook = str(row.get("hook") or "").strip()
+            why = str(row.get("why") or hook or "AI editor pick").strip()
+            snip = str(row.get("transcript_snippet") or near_match.get("snippet_hinglish") or "").strip()
+            ai_picks.append({
+                "t": center,
+                "win": (round(ss, 2), round(ee, 2)),
+                "category": cat,
+                "kinds": set(near_match.get("kinds") or {cat}),
+                "strength": float(sc),
+                "raw_score": float(sc) * 3.0,
+                "score": sc,
+                "title": title,
+                "hook": hook,
+                "why": why,
+                "reason": why,
+                "transcript_snippet": snip,
+                "needs_censoring": bool(row.get("needs_censoring", False)),
+                "hashtags": [game.replace(" ", ""), cat.replace("_", ""), "shorts"],
+                "detail": list(near_match.get("detail") or [why]),
+                "heatmap": near_match.get("heatmap", 0.0),
+                "score_source": src_label,
+                "ai_reranked": True,
+            })
+    except Exception as e:
+        log(f"AI moment re-ranking skipped ({sanitize_error(str(e))[:120]}), using built-in category scorer")
+
+    if not ai_picks:
+        picks = select_diverse_moments(fallback_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=2)
+        return picks, "built-in"
+
+    # Merge AI picks first + fallback pool remainder, enforcing diversity (min 90s apart, <=2 per category)
+    merged_pool = ai_picks + [
+        f for f in fallback_pool
+        if not any(abs(float(f["t"]) - float(a["t"])) < 75.0 for a in ai_picks)
+    ]
+    final_picks = select_diverse_moments(merged_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=2)
+    return final_picks, src_label
+
+
+def heuristic(cfg, item, words: list[dict] | None = None, options: dict | None = None) -> dict:
+    from .moments import fallback_title_and_hook, normalize_category
+
+    # Preserve pre-computed rich category metadata from VOD scorer when available
+    if item.get("title") and item.get("score"):
+        return {
+            "score": max(1, min(10, int(item["score"]))),
+            "title": str(item["title"])[:50],
+            "hashtags": item.get("hashtags") or [cfg.stream.game.replace(" ", ""), "shorts", "gaming"],
+            "mood": item.get("category") or "other",
+            "reason": item.get("why") or item.get("reason") or "Category-scored highlight.",
+        }
+
+    kinds = item.get("kinds") or set()
+    snippet = " ".join(str(w.get("text") or "") for w in (words or [])[:60]).strip()
+    details = "; ".join(str(d) for d in (item.get("detail") or []))
+    cand = {
+        "category": normalize_category(item.get("category") or ("funny" if "chat" in kinds else "panic" if "shout" in kinds else "funny")),
+        "snippet": snippet or details,
+        "matched_terms": item.get("matched_terms") or [],
+        "laugh_count": item.get("laugh_count", 0),
+        "scream_count": item.get("scream_count", 0),
+        "repeats": item.get("repeats") or [],
+        "heatmap": float(item.get("heatmap") or 0.0),
+        "audio_peak": float(item.get("audio_peak") or (item.get("strength") if "shout" in kinds else 0.0) or 0.0),
+        "chat_peak": float(item.get("chat_peak") or (item.get("strength") if "chat" in kinds else 0.0) or 0.0),
+    }
+    strength = float(item.get("strength", 1.0))
+    raw_sig = 3.0 + min(3.5, strength * 1.1) + 1.5 * max(0, len(kinds) - 1) + cand["heatmap"] * 4.0
+    score = max(1, min(10, int(round(min(9.5, raw_sig)))))
+    title, _, why = fallback_title_and_hook(cand, game=cfg.stream.game, language=cfg.stream.language)
+    return {
+        "score": score,
+        "title": title,
+        "hashtags": [cfg.stream.game.replace(" ", ""), cand["category"].replace("_", ""), "shorts"],
+        "mood": cand["category"],
+        "reason": why,
+    }
 
 
 def heuristic_extras(words: list[dict], dur: float, open_on_hook: bool, ai_broll: bool, title: str = "") -> dict:

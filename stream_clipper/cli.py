@@ -43,8 +43,13 @@ def cmd_live(args, cfg):
 def cmd_vod(args, cfg):
     app = App(cfg, "vod")
     start_server(app)
+    opts = {}
+    if getattr(args, "subs", None):
+        opts["subs_path"] = str(args.subs)
+    if getattr(args, "info_json", None):
+        opts["info_json_path"] = str(args.info_json)
     try:
-        app.run_vod(args.source, top=args.top or 8, chat_url=args.chat)
+        app.run_vod(args.source, top=args.top or 8, chat_url=args.chat, options=opts)
     except RuntimeError as e:
         raise SystemExit(str(e))
     wait_until_quit(app)
@@ -153,6 +158,8 @@ def main():
     p = sub.add_parser("vod", help="find the best moments of a past stream or a video file")
     p.add_argument("source")
     p.add_argument("--chat", default=None, help="stream link to read the chat replay from (when source is a file)")
+    p.add_argument("--subs", type=Path, default=None, help="path to .vtt subtitles sidecar file (for local files)")
+    p.add_argument("--info-json", dest="info_json", type=Path, default=None, help="path to yt-dlp .info.json file (for heatmap data)")
     p.add_argument("--top", type=int, default=8, help="how many clips to make (default 8)")
     sub.add_parser("serve", help="only open the review page")
     sub.add_parser("doctor", help="check the installation")

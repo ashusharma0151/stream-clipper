@@ -228,10 +228,36 @@ def download_vod(url: str) -> Path:
            "--merge-output-format", "mp4", "-o", str(VOD_DIR / "source.%(ext)s"), url]
     if subprocess.run(cmd).returncode != 0:
         raise RuntimeError("download failed (is the link public?)")
-    files = sorted(VOD_DIR.glob("source.*"))
+    files = sorted(f for f in VOD_DIR.glob("source.*") if f.suffix.lower() not in (".vtt", ".json", ".srt", ".part"))
     if not files:
         raise RuntimeError("download failed")
     return files[0]
+
+
+def fetch_vod_subtitles_and_info(url: str, out_dir: Path | None = None, base_name: str = "source") -> tuple[Path | None, Path | None]:
+    """Fetch YouTube auto-captions (preferring hi, falling back to en) and .info.json heatmap."""
+    target_dir = out_dir or VOD_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for old in list(target_dir.glob(f"{base_name}*.vtt")) + [target_dir / f"{base_name}.info.json"]:
+        old.unlink(missing_ok=True)
+
+    out_tmpl = str(target_dir / f"{base_name}.%(ext)s")
+    ytdlp("--no-playlist", "--skip-download", "--write-info-json", "-o", out_tmpl, url, check=False)
+    info_path = target_dir / f"{base_name}.info.json"
+    if not info_path.exists():
+        info_path = None
+
+    sub_path: Path | None = None
+    for lang in ("hi", "en"):
+        ytdlp(
+            "--no-playlist", "--skip-download", "--write-auto-subs", "--write-subs",
+            "--sub-format", "vtt", "--sub-langs", lang, "-o", out_tmpl, url, check=False,
+        )
+        found = sorted(target_dir.glob(f"{base_name}*.vtt"))
+        if found:
+            sub_path = found[0]
+            break
+    return sub_path, info_path
 
 
 class Recorder:

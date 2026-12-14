@@ -62,7 +62,7 @@ hype_min_messages = 4
 hype_words = ["clip", "clip it", "lol", "lmao", "omg", "wtf", "bruh", "haha", "😂", "🤣", "💀"]
 
 [layout]
-style = "auto"                 # auto | blur | split | crop
+style = "auto"                 # auto | facecam_top | blur | split | crop
 game_region = [0.0, 0.0, 1.0, 1.0]
 face_region = [0.70, 0.62, 0.30, 0.38]
 encoder = "auto"               # auto | gpu | cpu
@@ -76,7 +76,8 @@ swear_words = ["fuck", "shit", "bitch", "bc", "mc", "madarchod", "behenchod", "b
 
 [whisper]
 model = "auto"
-prompt = "Yaar ye kya hua! Bhai dekh dekh, are nahi nahi, gaadi utha le."
+min_word_prob = 0.30
+prompt = "Bhai, yaar, sorry, chalo, arre."
 
 [ai]
 enabled = true

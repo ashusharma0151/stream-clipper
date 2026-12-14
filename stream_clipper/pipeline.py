@@ -11,16 +11,17 @@ import threading
 import time
 from pathlib import Path
 
-from .ai import analyze_clip_ai, heuristic_extras, review_join_pair, transcribe
+from .ai import ai_rerank_moments, analyze_clip_ai, heuristic_extras, review_join_pair, transcribe
 from .captions import build_ass, snap_point
 from .config import BASE, BUF_DIR, CLIPS_DIR
 from .features import record_processed, resolve_broll_image
 from .hyperframes import preview_hyperframes, render_hyperframes
-from .media import FFMPEG, FileSource, LiveSource, Recorder, audio_chunks, db_per_second, download_vod, has_audio, live_status, pick_encoder, probe_duration, run
+from .media import FFMPEG, FileSource, LiveSource, Recorder, audio_chunks, db_per_second, download_vod, fetch_vod_subtitles_and_info, has_audio, live_status, pick_encoder, probe_duration, run
+from .moments import find_local_sidecars, parse_info_json, parse_vtt, scan_transcript_candidates
 from .reframe import append_broll_overlays, layout_filter, resolve_layout
 from .state import STATE, lamp, log, now_rel
 from .triggers import AudioTrigger, ChatTrigger, chat_live_loop, chat_ticker, chat_vod_times
-from .voice import build_voice_audio_filter, draft_commentary, save_mic_voiceover, synth_voiceover
+from .voice import build_voice_audio_filter, build_voiceover_words, draft_commentary, save_mic_voiceover, synth_voiceover
 from .youtube import youtube_upload
 
 
@@ -43,8 +44,33 @@ def render_clip(cfg, d: Path, words: list[dict], cs: float, ce: float, layout: s
     eff_layout, layout_info = resolve_layout(
         cfg, layout, d / "raw.mp4", cs, ce, video_type=str(opts.get("video_type") or "auto")
     )
-    (d / "subs.ass").write_text(build_ass(cfg, words, cs, ce, eff_layout, options=opts), encoding="utf-8")
     voice_wav = d / "voice_track.wav"
+    effective_words = words
+    if voice_wav.exists():
+        vw_file = d / "voice_words.json"
+        v_words: list[dict] = []
+        if vw_file.exists():
+            try:
+                v_words = json.loads(vw_file.read_text(encoding="utf-8"))
+            except Exception:
+                v_words = []
+        if not v_words:
+            vtxt = ""
+            meta_file = d / "meta.json"
+            if meta_file.exists():
+                try:
+                    vtxt = str(json.loads(meta_file.read_text(encoding="utf-8")).get("voice_text") or "")
+                except Exception:
+                    pass
+            v_words = build_voiceover_words(cfg, voice_wav, voice_text=vtxt)
+            if v_words:
+                vw_file.write_text(json.dumps(v_words, ensure_ascii=False), encoding="utf-8")
+        if v_words:
+            effective_words = [
+                {**w, "start": cs + float(w["start"]), "end": cs + float(w["end"])}
+                for w in v_words
+            ]
+    (d / "subs.ass").write_text(build_ass(cfg, effective_words, cs, ce, eff_layout, options=opts), encoding="utf-8")
     active_broll = [
         b for b in (broll_items or [])
         if b.get("enabled", True) and b.get("image_file") and (d / str(b["image_file"])).exists()
@@ -260,6 +286,26 @@ class App:
             vid_dur = dur
             log(f"scanning {dur / 60:.0f} minutes of video for moments")
             lamp("recorder", "off", "reading a file")
+
+            # Load transcript (.vtt) and most-replayed heatmap (.info.json) first
+            explicit_subs = Path(str(opts["subs_path"])) if opts.get("subs_path") else None
+            explicit_info = Path(str(opts["info_json_path"])) if opts.get("info_json_path") else None
+            if is_url and not (explicit_subs and explicit_info):
+                STATE.busy = "Fetching auto-captions and heatmap..."
+                dl_sub, dl_info = fetch_vod_subtitles_and_info(src)
+                sub_path = explicit_subs if (explicit_subs and explicit_subs.exists()) else dl_sub
+                info_path = explicit_info if (explicit_info and explicit_info.exists()) else dl_info
+            else:
+                sub_path, info_path = find_local_sidecars(path, subs_path=explicit_subs, info_path=explicit_info)
+
+            cues = parse_vtt(sub_path) if (sub_path and sub_path.exists()) else []
+            info_meta = parse_info_json(info_path) if (info_path and info_path.exists()) else {"heatmap": []}
+            heatmap = info_meta.get("heatmap") or []
+            if cues:
+                log(f"transcript loaded: {len(cues)} cues ({sub_path.name})")
+            if heatmap:
+                log(f"heatmap loaded: {len(heatmap)} buckets")
+
             t = 0.0
             lamp("audio", "warn", "scanning")
             STATE.busy = "Scanning audio for loud moments..."
@@ -290,16 +336,39 @@ class App:
             else:
                 lamp("chat", "off", "no chat link given")
             with self.lock:
-                if opts.get("join_moments") and len(self.pending) >= 2 and not STATE.stop.is_set():
-                    joined = self._build_joined_candidates(self.pending, dur)
-                    if joined:
-                        log(f"join separate moments: created {len(joined)} joined clip candidate(s)")
-                        self.pending.extend(joined)
-                self.pending.sort(key=lambda p: -(p["strength"] + len(p["kinds"])))
+                aud_sigs: list[dict] = []
+                chat_sigs: list[dict] = []
+                for p in self.pending:
+                    sig_row = {
+                        "t": float(p.get("t") or 0.0),
+                        "strength": float(p.get("strength") or 1.0),
+                        "detail": "; ".join(p.get("detail") or []),
+                        "kind": "chat" if ("chat" in p.get("kinds", ()) or "hype" in p.get("kinds", ())) else "shout",
+                    }
+                    if sig_row["kind"] == "chat":
+                        chat_sigs.append(sig_row)
+                    else:
+                        aud_sigs.append(sig_row)
+
                 keep = top or 8
-                if len(self.pending) > keep:
-                    log(f"{len(self.pending)} moments found, keeping the strongest {keep} (use --top to change)")
-                    self.pending = self.pending[:keep]
+                candidates = scan_transcript_candidates(
+                    cues, dur, heatmap=heatmap, audio_signals=aud_sigs, chat_signals=chat_sigs, top_candidates=30
+                )
+                if candidates and not STATE.stop.is_set():
+                    STATE.busy = "AI re-ranking top candidates..."
+                    selected, rank_src = ai_rerank_moments(self.cfg, candidates, dur, top_n=keep, options=opts)
+                    self.pending = selected
+                    log(f"{len(candidates)} smart candidates -> selected {len(self.pending)} diverse moments ({rank_src})")
+                else:
+                    if opts.get("join_moments") and len(self.pending) >= 2 and not STATE.stop.is_set():
+                        joined = self._build_joined_candidates(self.pending, dur)
+                        if joined:
+                            log(f"join separate moments: created {len(joined)} joined clip candidate(s)")
+                            self.pending.extend(joined)
+                    self.pending.sort(key=lambda p: -(p["strength"] + len(p["kinds"])))
+                    if len(self.pending) > keep:
+                        log(f"{len(self.pending)} moments found, keeping the strongest {keep} (use --top to change)")
+                        self.pending = self.pending[:keep]
                 if not self.pending and dur >= 15.0 and not STATE.stop.is_set():
                     # Ensure short/quiet videos (e.g., talking-head, product demos) still produce a clip
                     mid = dur * 0.5
@@ -409,7 +478,7 @@ class App:
         elif opts.get("video_type") == "podcast" and eff_layout == "auto":
             eff_layout = "podcast"
         elif opts.get("video_type") == "gaming" and eff_layout == "auto":
-            eff_layout = "split"
+            eff_layout = "facecam_top"
         return {
             "id": f"job-{int(time.time() * 1000)}-{len(self.job_queue) + 1}",
             "source": src,
@@ -453,7 +522,7 @@ class App:
         self._queue_cancel = False
         if job.get("game"):
             self.cfg.stream.game = job["game"]
-        valid_layouts = ("auto", "blur", "split", "crop", "longform", "vertical", "podcast", "webinar", "talking_head", "product_demo")
+        valid_layouts = ("auto", "facecam_top", "blur", "split", "crop", "longform", "vertical", "podcast", "webinar", "talking_head", "product_demo")
         if job.get("layout") in valid_layouts:
             self.cfg.layout.style = job["layout"]
         opts = dict(job.get("options") or {})
@@ -635,8 +704,16 @@ class App:
         meta = {
             "id": cid, "status": "processing", "stage": "queued", "kinds": sorted(item["kinds"]), "t": round(item["t"], 1),
             "strength": round(float(item.get("strength", 1.0)), 3),
-            "title": item.get("join_title") or "Making this clip...", "hashtags": [], "score": 0,
-            "score_source": "", "reason": "", "created": time.time(), "layout": self.cfg.layout.style,
+            "title": item.get("title") or item.get("join_title") or "Making this clip...",
+            "hashtags": list(item.get("hashtags") or []),
+            "score": int(item.get("score") or 0),
+            "score_source": str(item.get("score_source") or ""),
+            "reason": str(item.get("why") or item.get("reason") or ""),
+            "category": str(item.get("category") or ""),
+            "hook": str(item.get("hook") or ""),
+            "transcript_snippet": str(item.get("transcript_snippet") or item.get("snippet_hinglish") or ""),
+            "needs_censoring": bool(item.get("needs_censoring", False)),
+            "created": time.time(), "layout": self.cfg.layout.style,
             "detail": item["detail"], "joined": bool(item.get("joined")),
             "join_title": str(item.get("join_title") or ""),
             "join_segments": [], "options": opts, "broll": [],
@@ -974,7 +1051,7 @@ class App:
             raise ValueError("the original footage for this clip has been deleted")
         if not (0 <= start < end <= meta["raw_dur"] + 0.01) or end - start < 3:
             raise ValueError(f"start and end must be inside 0 and {meta['raw_dur']} seconds, at least 3 seconds apart")
-        valid = ("auto", "blur", "split", "crop", "longform", "vertical", "podcast", "webinar", "talking_head", "product_demo")
+        valid = ("auto", "facecam_top", "blur", "split", "crop", "longform", "vertical", "podcast", "webinar", "talking_head", "product_demo")
         if layout not in valid:
             raise ValueError("unknown layout")
         self.queue_rerender(cid, start, end, layout)
@@ -1122,6 +1199,9 @@ class App:
         if not re.match(r"^[A-Za-z0-9-]+$", voice):
             raise ValueError("invalid voice name")
         synth_voiceover(text, voice, d / "voice_track.wav")
+        v_words = build_voiceover_words(self.cfg, d / "voice_track.wav", voice_text=text)
+        if v_words:
+            (d / "voice_words.json").write_text(json.dumps(v_words, ensure_ascii=False), encoding="utf-8")
         meta["voice_text"] = text
         meta["voice_name"] = voice
         meta["voice_source"] = "ai"
@@ -1134,6 +1214,9 @@ class App:
         if not meta or not (d / "raw.mp4").exists():
             raise ValueError("the original footage for this clip has been deleted")
         save_mic_voiceover(audio_b64, mime, d / "voice_track.wav")
+        v_words = build_voiceover_words(self.cfg, d / "voice_track.wav", voice_text=str(meta.get("voice_text") or ""))
+        if v_words:
+            (d / "voice_words.json").write_text(json.dumps(v_words, ensure_ascii=False), encoding="utf-8")
         meta["voice_source"] = "mic"
         meta["voice_rev"] = int(time.time() * 1000)
         self.queue_rerender(cid, meta["cut_start"], meta["cut_end"], meta["layout"])
@@ -1144,6 +1227,7 @@ class App:
         if not meta or not (d / "raw.mp4").exists():
             raise ValueError("the original footage for this clip has been deleted")
         (d / "voice_track.wav").unlink(missing_ok=True)
+        (d / "voice_words.json").unlink(missing_ok=True)
         meta["voice_source"] = ""
         meta["voice_rev"] = int(time.time() * 1000)
         self.queue_rerender(cid, meta["cut_start"], meta["cut_end"], meta["layout"])

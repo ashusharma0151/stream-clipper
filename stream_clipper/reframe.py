@@ -87,12 +87,16 @@ def detect_clip_layout(raw_path: Path, cs: float, ce: float) -> dict:
     if len(best) < max(2, int(0.3 * valid_frames)):
         return {"layout": "blur"}
 
-    def _box_for(cluster):
+    def _box_for(cluster, top_aspect: bool = False):
         ccx = float(np.median([f["cx"] for f in cluster]))
         ccy = float(np.median([f["cy"] for f in cluster]))
         cfw = float(np.median([f["fw"] for f in cluster]))
-        bw = min(1.0, max(0.24, cfw * 2.6))
-        bh = min(1.0, max(0.24, bw * (w / max(1, h)) * (960 / 1080)))
+        if top_aspect:
+            bw = min(0.46, max(0.28, cfw * 3.1))
+            bh = min(0.55, max(0.28, bw * (w / max(1, h)) * (576 / 1080)))
+        else:
+            bw = min(1.0, max(0.24, cfw * 2.6))
+            bh = min(1.0, max(0.24, bw * (w / max(1, h)) * (960 / 1080)))
         rx = max(0.0, min(1.0 - bw, ccx - bw / 2))
         ry = max(0.0, min(1.0 - bh, ccy - bh * 0.42))
         return [round(rx, 3), round(ry, 3), round(bw, 3), round(bh, 3)]
@@ -106,10 +110,31 @@ def detect_clip_layout(raw_path: Path, cs: float, ce: float) -> dict:
     strong_clusters = sorted([c for c in clusters if len(c) >= max(2, int(0.2 * valid_frames))], key=len, reverse=True)
     second_box = _box_for(strong_clusters[1]) if len(strong_clusters) >= 2 else None
 
-    if area >= 0.045:
-        return {"layout": "crop", "mean_x": cx, "face_region": _box_for(best), "second_face_region": second_box}
+    # Prefer corner/periphery webcam cluster for small facecams when multiple face clusters appear
+    webcam_cands = [
+        c for c in strong_clusters
+        if float(np.median([f["rel_area"] for f in c])) < 0.06
+        and (abs(float(np.median([f["cx"] for f in c])) - 0.5) >= 0.14 or float(np.median([f["cy"] for f in c])) >= 0.55)
+    ]
+    webcam_cluster = webcam_cands[0] if webcam_cands else best
+    top_box = _box_for(webcam_cluster, top_aspect=True)
 
-    return {"layout": "split", "mean_x": cx, "face_region": _box_for(best), "second_face_region": second_box}
+    if area >= 0.045:
+        return {
+            "layout": "crop",
+            "mean_x": cx,
+            "face_region": _box_for(best),
+            "facecam_top_region": top_box,
+            "second_face_region": second_box,
+        }
+
+    return {
+        "layout": "split",
+        "mean_x": cx,
+        "face_region": _box_for(best),
+        "facecam_top_region": top_box,
+        "second_face_region": second_box,
+    }
 
 
 def resolve_layout(cfg, layout: str, raw_path: Path | None = None, cs: float = 0.0, ce: float = 0.0, video_type: str = "auto") -> tuple[str, dict]:
@@ -136,7 +161,7 @@ def resolve_layout(cfg, layout: str, raw_path: Path | None = None, cs: float = 0
                 return "blur", info
             return info["layout"], info
         return "blur", {}
-    if layout in ("podcast", "webinar", "product_demo", "talking_head"):
+    if layout in ("facecam_top", "split", "podcast", "webinar", "product_demo", "talking_head"):
         info = detect_clip_layout(raw_path, cs, ce) if (raw_path and raw_path.exists()) else {}
         if layout == "talking_head":
             return "crop", info
@@ -167,6 +192,16 @@ def layout_filter(cfg, layout: str, info: dict | None = None, out_label: str = "
                 f"[a]scale=1080:1120:force_original_aspect_ratio=decrease,pad=1080:1120:(ow-iw)/2:(oh-ih)/2:#0c121e[top];"
                 f"[b]crop=iw*{f[2]}:ih*{f[3]}:iw*{f[0]}:ih*{f[1]},scale=1080:800:force_original_aspect_ratio=increase,crop=1080:800[bot];"
                 f"[top][bot]vstack,{fps}")
+    if layout == "facecam_top":
+        g = cfg.layout.game_region
+        f = info.get("facecam_top_region") or info.get("face_region") or cfg.layout.face_region
+        if f and len(f) >= 4 and f[2] > 0 and f[3] > 0:
+            return (
+                "[0:v]split=2[a][b];"
+                f"[a]crop=iw*{f[2]}:ih*{f[3]}:iw*{f[0]}:ih*{f[1]},scale=1080:576:force_original_aspect_ratio=increase,crop=1080:576[cam];"
+                f"[b]crop=iw*{g[2]}:ih*{g[3]}:iw*{g[0]}:ih*{g[1]},scale=1080:984:force_original_aspect_ratio=increase,crop=1080:984[game];"
+                f"[cam][game]vstack,pad=1080:1920:0:0:#0b101b,{fps}"
+            )
     if layout == "split":
         g = cfg.layout.game_region
         f = info.get("face_region") or cfg.layout.face_region
