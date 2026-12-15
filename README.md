@@ -33,6 +33,17 @@ Clips appear about a minute after a moment. Ctrl+C stops recording and finishes 
 
 Do a practice run first (choice 3) with an old recording to see how many clips it makes before you trust it on a real stream.
 
+## Tell it what to clip (new)
+
+Loud spots no longer make clips by themselves. A clip needs something that matches **what you asked for**; shouting and chat spikes only rank a match higher.
+
+- Say it in your own words: review page box **What should I clip?**, or `python clipper.py live "<link>" --focus "police chase, car crash, funny reactions; ignore menus"`, or `brief = "..."` under `[focus]` in `config.toml`.
+- Leave it empty to use the built-in story moments: getting caught, mission fail, accident, fight/action, funny, panic.
+- Words that match a built-in category (police, crash, funny...) switch on that category. Anything else (helicopter, airport, a character's name) is matched directly. After `ignore:` list what to skip.
+- Live mode now listens to the stream with Whisper (`live_transcribe`). A video with no subtitles is transcribed first (`vod_transcribe`, slow on CPU).
+- `mode = "boost"` = old behaviour plus your matches; `mode = "off"` = loudness only; `shout_alone = true` lets loud/chat spikes clip again.
+- If Whisper cannot run, no clips are made from loudness (it says so in the log). Set `loud_fallback = true` if you want the old fallback.
+
 ## How it decides what to clip
 
 - **Loud moments:** the stream gets about 10 dB louder than its own normal level for 2 seconds or more.

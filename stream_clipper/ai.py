@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -212,7 +213,15 @@ def get_whisper(cfg, force_cpu: bool = False):
     return _WHISPER
 
 
+_WHISPER_LOCK = threading.RLock()
+
+
 def transcribe(cfg, media: Path) -> list[dict]:
+    with _WHISPER_LOCK:
+        return _transcribe_unlocked(cfg, media)
+
+
+def _transcribe_unlocked(cfg, media: Path) -> list[dict]:
     global _WHISPER, _CUDA_DISABLED
     pcm = np.frombuffer(b"".join(audio_chunks(media)), dtype=np.float32)
     if pcm.size == 0:
@@ -301,6 +310,10 @@ def ai_prompt(cfg, item, words, dur, audio: bool = True, options: dict | None = 
         extra_keys.append('broll (array of {"keyword": string, "start": number, "end": number})')
 
     inst_block = f"\nUser AI instructions (prioritize these when scoring and titling): {ai_inst}\n" if ai_inst else ""
+    brief = str(opts.get("focus_brief") or "").strip() if opts.get("focus_brief_custom") else ""
+    if brief:
+        inst_block += (f"\nThe creator ONLY wants clips of this: {brief}. If this clip does not clearly show that, "
+                       "score it 1-3 no matter how loud or funny it is.\n")
     extra_block = ("\n" + "\n".join(extra_jobs)) if extra_jobs else ""
     extra_key_str = (", " + ", ".join(extra_keys)) if extra_keys else ""
 
@@ -936,6 +949,10 @@ def build_moment_rerank_prompt(cfg, candidates: list[dict], top_n: int = 8, opti
     ]
     if ai_inst:
         lines.append(f"Creator preference: {ai_inst}")
+    custom_brief = str(opts.get("focus_brief") or "").strip() if opts.get("focus_brief_custom") else ""
+    if custom_brief:
+        lines.append(f"HARD RULE - the creator ONLY wants these moments: {custom_brief}. Select only candidates that clearly match; "
+                     f"if fewer than {top_n} match, return fewer. Ignore the default category list and the 'max 2 per category' rule. Loudness alone is NOT a reason to pick.")
     lines.append("\nCandidates:")
     for i, c in enumerate(candidates[:30], 1):
         t = float(c.get("t") or 0.0)
@@ -1012,6 +1029,7 @@ def ai_rerank_moments(
     if not candidates:
         return [], "built-in"
 
+    cat_cap = top_n if (options or {}).get("focus_brief_custom") else 2
     game = getattr(getattr(cfg, "stream", None), "game", "GTA 6") or "GTA 6"
     lang = getattr(getattr(cfg, "stream", None), "language", "hinglish") or "hinglish"
     total_dur = max(float(dur or 0.0), max((float(c.get("t") or 0.0) for c in candidates), default=0.0))
@@ -1034,7 +1052,7 @@ def ai_rerank_moments(
         fallback_pool.append(fc)
 
     if not getattr(getattr(cfg, "ai", None), "enabled", True):
-        picks = select_diverse_moments(fallback_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=2)
+        picks = select_diverse_moments(fallback_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=cat_cap)
         return picks, "built-in"
 
     ai_picks: list[dict] = []
@@ -1094,7 +1112,7 @@ def ai_rerank_moments(
         log(f"AI moment re-ranking skipped ({sanitize_error(str(e))[:120]}), using built-in category scorer")
 
     if not ai_picks:
-        picks = select_diverse_moments(fallback_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=2)
+        picks = select_diverse_moments(fallback_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=cat_cap)
         return picks, "built-in"
 
     # Merge AI picks first + fallback pool remainder, enforcing diversity (min 90s apart, <=2 per category)
@@ -1102,7 +1120,7 @@ def ai_rerank_moments(
         f for f in fallback_pool
         if not any(abs(float(f["t"]) - float(a["t"])) < 75.0 for a in ai_picks)
     ]
-    final_picks = select_diverse_moments(merged_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=2)
+    final_picks = select_diverse_moments(merged_pool, total_dur, top_n=top_n, min_gap=90.0, max_per_category=cat_cap)
     return final_picks, src_label
 
 

@@ -377,6 +377,10 @@ canvas{display:block;width:100%;height:155px}
             </div>
 
             <div class="dir-card">
+              <div class="dir-title">What should I clip? <small style="color:var(--mute);font-weight:400">(your words - only matching moments become clips)</small></div>
+              <textarea id="opt-focus" rows="2" style="width:100%;margin-top:6px;font-size:12.5px" placeholder='e.g. "police chase, car crash, funny reactions; ignore menus". Empty = built-in story moments (caught, fail, crash, fight, funny, panic)'></textarea>
+            </div>
+            <div class="dir-card">
               <div class="dir-title">AI instructions <small style="color:var(--mute);font-weight:400">(optional)</small></div>
               <textarea id="opt-instructions" rows="2" style="width:100%;margin-top:6px;font-size:12.5px" placeholder='e.g. "Focus on pricing strategy" or "Funniest host exchanges"'></textarea>
             </div>
@@ -927,6 +931,7 @@ function gatherJobOptions() {
     vertical_live: $('#opt-vertical').checked,
     watermark_enabled: $('#opt-watermark').checked,
     join_moments: $('#opt-join').checked,
+    focus: $('#opt-focus').value.trim(),
     ai_instructions: $('#opt-instructions').value.trim(),
     ai_broll: $('#opt-broll').checked,
     open_on_hook: $('#opt-hook').checked,
@@ -950,7 +955,7 @@ function render() {
   $('#src').textContent = modeText + (S.source ? ': ' + S.source : '');
   $('#cn').textContent = S.clipnow_seconds;
   $('#clipnow').disabled = !S.live || S.lamps.recorder.s !== 'ok';
-  const names = {recorder:'Recorder', audio:'Audio', chat:'Chat', whisper:'Captions', ai:'Gemini', youtube:'YouTube'};
+  const names = {recorder:'Recorder', audio:'Audio', chat:'Chat', focus:'Focus', whisper:'Captions', ai:'Gemini', youtube:'YouTube'};
   $('#lamps').innerHTML = Object.keys(names).map(k => {
     const l = S.lamps[k];
     return `<div class="lamp-chip" title="${esc(l.t)}"><span class="dot ${l.s}"></span><span><b>${names[k]}</b> ${esc(l.t)}</span></div>`;

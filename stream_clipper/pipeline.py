@@ -17,6 +17,7 @@ from .config import BASE, BUF_DIR, CLIPS_DIR
 from .features import record_processed, resolve_broll_image
 from .hyperframes import preview_hyperframes, render_hyperframes
 from .media import FFMPEG, FileSource, LiveSource, Recorder, audio_chunks, db_per_second, download_vod, fetch_vod_subtitles_and_info, has_audio, live_status, pick_encoder, probe_duration, run
+from .focus import LiveFocusTrigger, expand_brief_async, resolve_brief, vod_cues_from_whisper
 from .moments import find_local_sidecars, parse_info_json, parse_vtt, scan_transcript_candidates
 from .reframe import append_broll_overlays, layout_filter, resolve_layout
 from .state import STATE, lamp, log, now_rel
@@ -113,6 +114,11 @@ class App:
         self.n = 0
         self.audio = AudioTrigger(cfg.triggers, self.emit_moment_audio)
         self.chat: ChatTrigger | None = None
+        self.focus = None
+        self.live_focus = None
+        self.focus_fallback = False
+        self.signals: list[dict] = []
+        self._sig_log: dict = {}
         self.draining = False
         self.extracting = 0
         self.vod_mode = mode == "vod"
@@ -226,6 +232,9 @@ class App:
         with self.lock:
             self.pending.clear()
             self.accepted.clear()
+            self.signals.clear()
+        self.focus_fallback = False
+        self.live_focus = None
         self.audio = AudioTrigger(self.cfg.triggers, self.emit_moment_audio)
         self.chat = None
         self.ensure_worker()
@@ -272,6 +281,7 @@ class App:
     def run_vod(self, src: str, top: int = 8, chat_url: str | None = None, options: dict | None = None):
         is_url = src.lower().startswith(("http://", "https://"))
         opts = dict(options or {})
+        self._apply_focus(opts)
         self.current_options = opts
         self._reset_for_run("vod", src, vod_mode=True)
         vid_dur = 0.0
@@ -316,7 +326,7 @@ class App:
                 self.audio.feed(t, dbs)
                 t += len(dbs)
             lamp("audio", "ok", "scanned")
-            self.chat = ChatTrigger(self.cfg.triggers, lambda k, tt, s, d: self.add_moment(k, tt, s, d), 0.0)
+            self.chat = ChatTrigger(self.cfg.triggers, lambda k, tt, s, d: self.emit_signal(k, tt, s, d), 0.0)
             if chat_src and self.cfg.triggers.chat_enabled and not STATE.stop.is_set():
                 try:
                     lamp("chat", "warn", "reading the chat replay")
@@ -335,10 +345,25 @@ class App:
                     log(f"no chat replay found: {str(e)[:120]}")
             else:
                 lamp("chat", "off", "no chat link given")
+            if (not cues and self.focus.mode != "off" and self.cfg.focus.vod_transcribe
+                    and not STATE.stop.is_set()):
+                lamp("focus", "warn", "transcribing")
+                log("no subtitles found, listening to the video with Whisper so I can find what you asked for (slow on CPU)")
+                try:
+                    cues = vod_cues_from_whisper(self.cfg, path, dur, float(self.cfg.focus.vod_transcribe_max_minutes))
+                    log(f"speech read: {len(cues)} lines")
+                    lamp("focus", "ok", f"{len(cues)} lines read")
+                except Exception as e:
+                    lamp("focus", "bad", "speech model failed")
+                    log(f"could not transcribe the video: {str(e)[:120]}")
+                expand_brief_async(self.cfg, self.focus)
             with self.lock:
                 aud_sigs: list[dict] = []
                 chat_sigs: list[dict] = []
-                for p in self.pending:
+                strict = self.focus.mode != "off"
+                for p in list(self.pending) + [
+                        {"t": s["t"], "strength": s["strength"], "detail": [s["detail"]],
+                         "kinds": {s["kind"]}} for s in self.signals]:
                     sig_row = {
                         "t": float(p.get("t") or 0.0),
                         "strength": float(p.get("strength") or 1.0),
@@ -352,8 +377,14 @@ class App:
 
                 keep = top or 8
                 candidates = scan_transcript_candidates(
-                    cues, dur, heatmap=heatmap, audio_signals=aud_sigs, chat_signals=chat_sigs, top_candidates=30
+                    cues, dur, heatmap=heatmap, audio_signals=aud_sigs, chat_signals=chat_sigs, top_candidates=30,
+                    focus=self.focus if strict else None,
                 )
+                if strict and self.focus.gates_signals:
+                    self.pending = []  # loud/chat spots only boosted matches; they are not moments by themselves
+                    if not candidates:
+                        log(f"nothing in this video matched: {self.focus.describe()}. "
+                            "Try other words, set mode = \"boost\" in config.toml, or check that the video has speech.")
                 if candidates and not STATE.stop.is_set():
                     STATE.busy = "AI re-ranking top candidates..."
                     selected, rank_src = ai_rerank_moments(self.cfg, candidates, dur, top_n=keep, options=opts)
@@ -369,7 +400,7 @@ class App:
                     if len(self.pending) > keep:
                         log(f"{len(self.pending)} moments found, keeping the strongest {keep} (use --top to change)")
                         self.pending = self.pending[:keep]
-                if not self.pending and dur >= 15.0 and not STATE.stop.is_set():
+                if not self.pending and dur >= 15.0 and not STATE.stop.is_set() and not (strict and self.focus.gates_signals):
                     # Ensure short/quiet videos (e.g., talking-head, product demos) still produce a clip
                     mid = dur * 0.5
                     pre_s, post_s, _, _ = _clip_window(self.cfg, opts)
@@ -397,6 +428,7 @@ class App:
 
     def run_live(self, url: str, simulate: bool = False, top: int | None = None, options: dict | None = None):
         opts = dict(options or {})
+        self._apply_focus(opts)
         self.current_options = opts
         if not simulate:
             status = live_status(url)
@@ -415,10 +447,18 @@ class App:
         self._reset_for_run("live", ("practice file " + url) if simulate else url, vod_mode=False)
         try:
             self.source = LiveSource(self.cfg)
-            self.chat = ChatTrigger(self.cfg.triggers, lambda k, t, s, d: self.add_moment(k, t, s, d), now_rel())
+            self.chat = ChatTrigger(self.cfg.triggers, lambda k, t, s, d: self.emit_signal(k, t, s, d), now_rel())
             shutil.rmtree(BUF_DIR, ignore_errors=True)
             BUF_DIR.mkdir(parents=True, exist_ok=True)
             threading.Thread(target=self.extractor_loop, daemon=True, name="extractor").start()
+            fc = self.cfg.focus
+            if self.focus.mode != "off" and fc.live_transcribe:
+                self.live_focus = LiveFocusTrigger(self, self.focus, cooldown_s=max(45.0, float(self.cfg.clip.merge_seconds)))
+                self.live_focus.start()
+                expand_brief_async(self.cfg, self.focus)
+                log(f"listening for: {self.focus.describe()}")
+            elif self.focus.gates_signals:
+                self.focus_unavailable("live_transcribe is off in config.toml")
             threading.Thread(target=chat_ticker, args=(self,), daemon=True).start()
             if simulate:
                 lamp("chat", "off", "no chat in practice mode")
@@ -630,9 +670,50 @@ class App:
         except Exception as e:
             lamp("audio", "bad", "cannot read audio")
             log(f"audio check failed: {e}")
+        if self.live_focus is not None:
+            self.live_focus.feed(seg)
 
     def emit_moment_audio(self, kind, t, strength, detail):
-        self.add_moment(kind, t, strength, detail)
+        self.emit_signal(kind, t, strength, detail)
+
+    def _apply_focus(self, opts: dict):
+        """Work out what to clip (your brief, else the built-in story moments) and share it with the AI prompts."""
+        self.focus = resolve_brief(self.cfg, opts)
+        opts["focus_brief"] = self.focus.text
+        opts["focus_brief_custom"] = bool(self.focus.from_brief and self.focus.mode != "off")
+
+    def emit_signal(self, kind, t, strength, detail):
+        """Loud / chat spikes. With a brief active they only BOOST a matching moment, they never create one."""
+        f = self.focus
+        if f is None or not f.gates_signals or self.focus_fallback:
+            return self.add_moment(kind, t, strength, detail)
+        with self.lock:
+            self.signals.append({"t": float(t), "strength": float(strength), "detail": detail, "kind": kind})
+            del self.signals[:-200]
+            near = any(abs(p["t"] - t) < self.cfg.clip.merge_seconds and "focus" in p["kinds"] for p in self.pending)
+        STATE.marks.append((t, kind))
+        if near:
+            return self.add_moment(kind, t, strength, detail)
+        if time.time() - self._sig_log.get(kind, 0) > 60:
+            self._sig_log[kind] = time.time()
+            log(f"{kind} spike ignored: nothing matching your brief was said (loudness alone does not make a clip)")
+
+    def add_focus_moment(self, t, strength, detail):
+        self.add_moment("focus", t, strength, detail)
+        with self.lock:
+            near = [s for s in self.signals if abs(s["t"] - t) <= 20.0]
+        for s in near:  # a shout/chat spike right there makes it rank higher
+            self.add_moment(s["kind"], s["t"], s["strength"], s["detail"])
+
+    def focus_unavailable(self, why: str):
+        if getattr(self.cfg.focus, "loud_fallback", False):
+            if not self.focus_fallback:
+                self.focus_fallback = True
+                lamp("focus", "warn", "fallback: loudness")
+                log(f"cannot read the speech live ({why}), falling back to loud-moment clipping (loud_fallback = true)")
+        else:
+            lamp("focus", "bad", "cannot read speech")
+            log(f"cannot read the speech live ({why}). No clips will be made from loudness. Fix speech recognition (pip install faster-whisper) or use Clip it now.")
 
     def add_moment(self, kind, t, strength, detail, win=None):
         c = self.cfg.clip

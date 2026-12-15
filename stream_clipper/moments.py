@@ -23,6 +23,7 @@ CANONICAL_CATEGORIES = (
     "fight_action",
     "funny",
     "panic",
+    "focus",
 )
 
 _CATEGORY_ALIASES = {
@@ -47,6 +48,8 @@ _CATEGORY_ALIASES = {
     "reaction": "panic",
     "scream": "panic",
     "shout": "panic",
+    "focus": "focus",
+    "custom": "focus",
 }
 
 _STOP_REPEAT_WORDS = {
@@ -388,6 +391,7 @@ def fallback_title_and_hook(cand: dict, game: str = "GTA 6", language: str = "hi
         "fight_action": (f"Insane Fight {topic} 🔥 {g}" if topic else f"All-Out Gunfight 🔥 {g}", "Intense combat erupts suddenly"),
         "funny": (f"{topic} Comedy Gold 😂 {g}" if topic else f"Hilarious {g} Moment 😂", "Streamer loses it laughing"),
         "panic": (f"{topic} Total Panic 😱 {g}" if topic else f"Total Panic Mode 😱 {g}", "Loud panic reaction and chaos"),
+        "focus": (f"{(cand.get('matched_terms') or ['Wild'])[-1].title()} Moment 🔥 {g}", "Exactly the moment you asked for"),
     }
     title, hook = templates.get(cat, (f"Wild {g} Highlight 🔥", "Unexpected highlight moment"))
     title = re.sub(r"\s+", " ", title).strip()
@@ -424,6 +428,7 @@ def scan_transcript_candidates(
     window_s: float = 45.0,
     step_s: float = 15.0,
     top_candidates: int = 30,
+    focus=None,
 ) -> list[dict]:
     """Scan transcript in ~45s sliding windows and fuse audio/chat/heatmap into ranked candidates."""
     heatmap = heatmap or []
@@ -438,6 +443,8 @@ def scan_transcript_candidates(
     if total_dur <= 0:
         return []
 
+    allowed = focus.categories if focus is not None else None
+    strict = bool(focus is not None and focus.strict)
     raw_windows: list[dict] = []
     if cues:
         t0 = 0.0
@@ -455,7 +462,11 @@ def scan_transcript_candidates(
                 for c in win_cues:
                     cnorm = _norm_text(c["text"])
                     cue_hit = False
+                    if focus is not None and focus.cue_mentions_custom(cnorm):
+                        cue_hit = True
                     for cat, rx, w in _COMPILED_RULES:
+                        if allowed is not None and cat not in allowed:
+                            continue
                         m = rx.search(cnorm)
                         if m:
                             cue_hit = True
@@ -467,17 +478,29 @@ def scan_transcript_candidates(
                         hit_times.append(float(c["start"]))
 
                 # Also score whole window once per distinct rule so multi-word phrasing counts cleanly
+                if focus is not None and focus.is_ignored(norm):
+                    t0 += step_s
+                    continue
                 for cat, rx, w in _COMPILED_RULES:
+                    if allowed is not None and cat not in allowed:
+                        continue
                     matches = rx.findall(norm)
                     if matches:
                         # Cap repeated counts of the same pattern inside a single 45s window
                         cat_scores[cat] = cat_scores.get(cat, 0.0) + w * min(2.0, 0.8 + 0.35 * len(matches))
 
-                laugh_cnt = len(_LAUGH_MARKER_RX.findall(norm))
-                scream_cnt = len(_SCREAM_MARKER_RX.findall(norm))
+                laugh_cnt = len(_LAUGH_MARKER_RX.findall(norm)) if (allowed is None or "funny" in allowed) else 0
+                scream_cnt = len(_SCREAM_MARKER_RX.findall(norm)) if (allowed is None or "panic" in allowed or "accident" in allowed) else 0
+                if focus is not None:
+                    c_pts, c_terms = focus.custom_hits(norm)
+                    if c_pts:
+                        cat_scores["focus"] = cat_scores.get("focus", 0.0) + c_pts
+                        matched_terms = c_terms + [x for x in matched_terms if x not in c_terms]
                 if scream_cnt > 0 and cat_scores.get("accident", 0.0) >= 4.0:
                     cat_scores["accident"] += 1.5
                 rep_pts, repeats = _panic_repeat_score(norm)
+                if allowed is not None and "panic" not in allowed:
+                    rep_pts, repeats = 0.0, []
                 if rep_pts > 0:
                     cat_scores["panic"] = cat_scores.get("panic", 0.0) + rep_pts * 0.7
 
@@ -508,7 +531,12 @@ def scan_transcript_candidates(
                         penalty += 0.6
 
                 raw_score = cat_sum + marker_pts + rep_pts + aud_pts + chat_pts + hm_pts - penalty
-                if raw_score >= 1.5 and (cat_scores or laugh_cnt or scream_cnt or rep_pts or hm_val >= 0.30 or chat_peak >= 1.0):
+                focus_pts = cat_sum + marker_pts + rep_pts  # what you asked for; loud/chat/heatmap never count here
+                if strict:
+                    qualifies = focus_pts >= focus.min_score
+                else:
+                    qualifies = raw_score >= 1.5 and (cat_scores or laugh_cnt or scream_cnt or rep_pts or hm_val >= 0.30 or chat_peak >= 1.0)
+                if qualifies:
                     onset = min(hit_times) if hit_times else float(win_cues[0]["start"])
                     mean_hit = (sum(hit_times) / len(hit_times)) if hit_times else (t0 + t1) / 2.0
                     # Anchor close to trigger onset while keeping the main reaction centered
@@ -546,6 +574,7 @@ def scan_transcript_candidates(
                         "heatmap": round(hm_val, 3),
                         "raw_score": round(raw_score, 3),
                         "strength": round(raw_score, 3),
+                        "focus_score": round(focus_pts, 2),
                         "snippet": snippet,
                         "snippet_hinglish": rom,
                         "detail": [*aud_det, *chat_det, *([f"heatmap {hm_val:.2f}"] if hm_val >= 0.2 else [])],
@@ -555,7 +584,8 @@ def scan_transcript_candidates(
             t0 += step_s
 
     # Add non-transcript fallback candidates (e.g. local files with no .vtt subs or strong standalone heatmap/chat)
-    for sig_list, default_cat in ((chat_signals, "funny"), (audio_signals, "panic")):
+    # Loud/chat-only spots are NOT moments when a brief is active (they only boosted matches above)
+    for sig_list, default_cat in (() if strict else ((chat_signals, "funny"), (audio_signals, "panic"))):
         for s in sig_list:
             st = float(s.get("t") or 0.0)
             if any(abs(w["t"] - st) < 35.0 for w in raw_windows):
@@ -599,7 +629,7 @@ def scan_transcript_candidates(
     calibrate_candidate_scores(merged)
     if len(merged) <= top_candidates:
         return merged
-    selected = select_diverse_moments(merged, total_dur, top_n=top_candidates, min_gap=60.0, max_per_category=max(4, top_candidates // 2))
+    selected = select_diverse_moments(merged, total_dur, top_n=top_candidates, min_gap=60.0, max_per_category=top_candidates if (focus is not None and focus.from_brief) else max(4, top_candidates // 2))
     return calibrate_candidate_scores(selected)
 
 

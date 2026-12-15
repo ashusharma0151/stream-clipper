@@ -61,6 +61,16 @@ chat_delay_seconds = 12
 hype_min_messages = 4
 hype_words = ["clip", "clip it", "lol", "lmao", "omg", "wtf", "bruh", "haha", "😂", "🤣", "💀"]
 
+[focus]
+brief = ""                     # what to clip, in your own words. Empty = the built-in story moments
+mode = "strict"                # strict = a clip needs a match | boost = matches rank higher but loud spots still clip | off = old loudness-only behaviour
+shout_alone = false            # true = loud/chat spikes may still create a clip on their own
+min_match_score = 2.5          # how strong a match must be (higher = fewer, surer clips)
+live_transcribe = true         # live mode listens to the stream with Whisper (needed to understand what happens)
+loud_fallback = false          # true = if speech recognition breaks, clip loud moments instead (off: you never get shout-based clips)
+vod_transcribe = true          # past video/file without subtitles: transcribe it with Whisper
+vod_transcribe_max_minutes = 240
+
 [layout]
 style = "auto"                 # auto | facecam_top | blur | split | crop
 game_region = [0.0, 0.0, 1.0, 1.0]

@@ -33,7 +33,8 @@ def cmd_live(args, cfg):
     app = App(cfg, "live")
     start_server(app)
     try:
-        app.run_live(args.url, simulate=args.simulate, top=args.top)
+        app.run_live(args.url, simulate=args.simulate, top=args.top,
+                     options={"focus": args.focus} if getattr(args, "focus", None) else None)
     except KeyboardInterrupt:
         log("stopping, finishing the clips that are already waiting...")
         app.stop_job()
@@ -44,6 +45,8 @@ def cmd_vod(args, cfg):
     app = App(cfg, "vod")
     start_server(app)
     opts = {}
+    if getattr(args, "focus", None):
+        opts["focus"] = args.focus
     if getattr(args, "subs", None):
         opts["subs_path"] = str(args.subs)
     if getattr(args, "info_json", None):
@@ -155,12 +158,14 @@ def main():
     p.add_argument("url")
     p.add_argument("--simulate", action="store_true", help="treat the argument as a local video file and play it in real time (practice run)")
     p.add_argument("--top", type=int, default=None, help="(only if the link is not live) how many clips to make")
+    p.add_argument("--focus", default=None, help='what to clip, in your own words, e.g. "police chase, car crash, funny reactions; ignore menus"')
     p = sub.add_parser("vod", help="find the best moments of a past stream or a video file")
     p.add_argument("source")
     p.add_argument("--chat", default=None, help="stream link to read the chat replay from (when source is a file)")
     p.add_argument("--subs", type=Path, default=None, help="path to .vtt subtitles sidecar file (for local files)")
     p.add_argument("--info-json", dest="info_json", type=Path, default=None, help="path to yt-dlp .info.json file (for heatmap data)")
     p.add_argument("--top", type=int, default=8, help="how many clips to make (default 8)")
+    p.add_argument("--focus", default=None, help='what to clip, in your own words, e.g. "police chase, car crash, funny reactions; ignore menus"')
     sub.add_parser("serve", help="only open the review page")
     sub.add_parser("doctor", help="check the installation")
     sub.add_parser("login", help="sign in to YouTube once (only for the manual Upload button)")

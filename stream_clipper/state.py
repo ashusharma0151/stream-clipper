@@ -14,7 +14,7 @@ SR = 16000
 class State:
     def __init__(self):
         self.lock = threading.RLock()
-        self.lamps = {k: ("off", "not started") for k in ("recorder", "audio", "chat", "whisper", "ai", "youtube")}
+        self.lamps = {k: ("off", "not started") for k in ("recorder", "audio", "chat", "focus", "whisper", "ai", "youtube")}
         self.log = collections.deque(maxlen=80)
         self.hype = collections.deque(maxlen=3600)
         self.chat_hist = collections.deque(maxlen=400)
@@ -39,7 +39,7 @@ class State:
             self.hype.clear()
             self.chat_hist.clear()
             self.marks.clear()
-            for k in ("recorder", "audio", "chat"):
+            for k in ("recorder", "audio", "chat", "focus"):
                 self.lamps[k] = ("off", "not started")
 
 
