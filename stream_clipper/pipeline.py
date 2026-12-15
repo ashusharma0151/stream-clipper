@@ -16,7 +16,7 @@ from .captions import build_ass, snap_point
 from .config import BASE, BUF_DIR, CLIPS_DIR
 from .features import record_processed, resolve_broll_image
 from .hyperframes import preview_hyperframes, render_hyperframes
-from .media import FFMPEG, FileSource, LiveSource, Recorder, audio_chunks, db_per_second, download_vod, fetch_vod_subtitles_and_info, has_audio, live_status, pick_encoder, probe_duration, run
+from .media import FFMPEG, FileSource, LiveSource, Recorder, RemoteStreamSource, audio_chunks, db_per_second, download_vod, fetch_vod_subtitles_and_info, has_audio, live_status, pick_encoder, probe_duration, probe_link, resolve_audio_url, run
 from .focus import LiveFocusTrigger, expand_brief_async, resolve_brief, vod_cues_from_whisper
 from .moments import find_local_sidecars, parse_info_json, parse_vtt, scan_transcript_candidates
 from .reframe import append_broll_overlays, layout_filter, resolve_layout
@@ -241,7 +241,7 @@ class App:
 
     def _build_joined_candidates(self, items: list[dict], dur: float) -> list[dict]:
         """Pair complementary moments into setup+payoff joined clips when Join Separate Moments is enabled."""
-        if len(items) < 2 or not isinstance(self.source, FileSource):
+        if len(items) < 2 or not isinstance(self.source, (FileSource, RemoteStreamSource)):
             return []
         chron = sorted(items, key=lambda x: x["t"])
         joined = []
@@ -285,78 +285,167 @@ class App:
         self.current_options = opts
         self._reset_for_run("vod", src, vod_mode=True)
         vid_dur = 0.0
+        review_online = bool(is_url and opts.get("review_online", True))
         try:
-            STATE.busy = "Downloading video..." if is_url else "Opening video file..."
-            path = download_vod(src) if is_url else Path(src)
-            if not path.exists():
-                raise RuntimeError(f"file not found: {path}")
-            chat_src = chat_url or (src if is_url else None)
-            self.source = FileSource(path)
-            dur = self.source.duration
-            vid_dur = dur
-            log(f"scanning {dur / 60:.0f} minutes of video for moments")
-            lamp("recorder", "off", "reading a file")
-
-            # Load transcript (.vtt) and most-replayed heatmap (.info.json) first
             explicit_subs = Path(str(opts["subs_path"])) if opts.get("subs_path") else None
             explicit_info = Path(str(opts["info_json_path"])) if opts.get("info_json_path") else None
-            if is_url and not (explicit_subs and explicit_info):
-                STATE.busy = "Fetching auto-captions and heatmap..."
-                dl_sub, dl_info = fetch_vod_subtitles_and_info(src)
-                sub_path = explicit_subs if (explicit_subs and explicit_subs.exists()) else dl_sub
-                info_path = explicit_info if (explicit_info and explicit_info.exists()) else dl_info
-            else:
-                sub_path, info_path = find_local_sidecars(path, subs_path=explicit_subs, info_path=explicit_info)
 
-            cues = parse_vtt(sub_path) if (sub_path and sub_path.exists()) else []
-            info_meta = parse_info_json(info_path) if (info_path and info_path.exists()) else {"heatmap": []}
-            heatmap = info_meta.get("heatmap") or []
-            if cues:
-                log(f"transcript loaded: {len(cues)} cues ({sub_path.name})")
-            if heatmap:
-                log(f"heatmap loaded: {len(heatmap)} buckets")
+            if review_online:
+                STATE.busy = "Inspecting online video (no full download)..."
+                log("reviewing online video without full download ...")
+                lamp("recorder", "off", "online review (no full download)")
+                if explicit_subs and explicit_subs.exists() and explicit_info and explicit_info.exists():
+                    sub_path, info_path = explicit_subs, explicit_info
+                else:
+                    dl_sub, dl_info = fetch_vod_subtitles_and_info(src)
+                    sub_path = explicit_subs if (explicit_subs and explicit_subs.exists()) else dl_sub
+                    info_path = explicit_info if (explicit_info and explicit_info.exists()) else dl_info
 
-            t = 0.0
-            lamp("audio", "warn", "scanning")
-            STATE.busy = "Scanning audio for loud moments..."
-            for chunk in audio_chunks(path):
-                if STATE.stop.is_set():
-                    break
-                dbs = db_per_second(chunk)
-                self.audio.feed(t, dbs)
-                t += len(dbs)
-            lamp("audio", "ok", "scanned")
-            self.chat = ChatTrigger(self.cfg.triggers, lambda k, tt, s, d: self.emit_signal(k, tt, s, d), 0.0)
-            if chat_src and self.cfg.triggers.chat_enabled and not STATE.stop.is_set():
-                try:
-                    lamp("chat", "warn", "reading the chat replay")
-                    STATE.busy = "Reading chat replay..."
-                    log("reading the chat replay (this can take a few minutes for long streams)")
-                    for tt, text in chat_vod_times(chat_src):
-                        if STATE.stop.is_set():
-                            break
-                        self.chat.msg(tt, text)
-                    self.chat.close_through(dur)
-                    lamp("chat", "ok", "chat replay scanned")
-                except ImportError:
-                    lamp("chat", "warn", "chat-downloader not installed")
-                except Exception as e:
-                    lamp("chat", "warn", "no chat replay")
-                    log(f"no chat replay found: {str(e)[:120]}")
+                cues = parse_vtt(sub_path) if (sub_path and sub_path.exists()) else []
+                info_meta = parse_info_json(info_path) if (info_path and info_path.exists()) else {"heatmap": []}
+                if info_meta.get("live_status") == "is_live":
+                    log("this link is currently live — switching to live clipping mode")
+                    return self.run_live(src, simulate=False, top=top, options=opts)
+
+                heatmap = info_meta.get("heatmap") or []
+                dur = float(info_meta.get("duration") or 0.0)
+                if dur <= 0.0:
+                    try:
+                        pinfo = probe_link(src)
+                        if pinfo.get("live_status") == "is_live":
+                            return self.run_live(src, simulate=False, top=top, options=opts)
+                        dur = float(pinfo.get("duration") or 0.0)
+                    except Exception:
+                        pass
+                vid_dur = dur
+                self.source = RemoteStreamSource(src, duration=dur)
+                if cues:
+                    log(f"transcript loaded: {len(cues)} cues ({sub_path.name})")
+                if heatmap:
+                    log(f"heatmap loaded: {len(heatmap)} buckets")
+
+                self.chat = ChatTrigger(self.cfg.triggers, lambda k, tt, s, d: self.emit_signal(k, tt, s, d), 0.0)
+                if cues or heatmap:
+                    lamp("audio", "ok", "online fast scan")
+                    lamp("chat", "off", "skipped for fast online review")
+                else:
+                    # Neither subs nor heatmap available online: stream audio only (still no video download)
+                    audio_src = None
+                    try:
+                        audio_src = resolve_audio_url(src)
+                    except Exception as e:
+                        log(f"could not stream audio directly ({str(e)[:100]}), falling back to download")
+                    if audio_src:
+                        t = 0.0
+                        lamp("audio", "warn", "scanning online audio")
+                        STATE.busy = "Scanning online audio (no video download)..."
+                        for chunk in audio_chunks(audio_src):
+                            if STATE.stop.is_set():
+                                break
+                            dbs = db_per_second(chunk)
+                            self.audio.feed(t, dbs)
+                            t += len(dbs)
+                            if dur <= 0.0:
+                                self.source.duration = t
+                        vid_dur = dur = self.source.duration or t
+                        lamp("audio", "ok", "scanned")
+                        chat_src = chat_url or src
+                        if self.cfg.triggers.chat_enabled and not STATE.stop.is_set():
+                            try:
+                                lamp("chat", "warn", "reading the chat replay")
+                                STATE.busy = "Reading chat replay..."
+                                for tt, text in chat_vod_times(chat_src):
+                                    if STATE.stop.is_set():
+                                        break
+                                    self.chat.msg(tt, text)
+                                self.chat.close_through(dur)
+                                lamp("chat", "ok", "chat replay scanned")
+                            except Exception as e:
+                                lamp("chat", "warn", "no chat replay")
+                                log(f"no chat replay found: {str(e)[:120]}")
+                        if self.focus.mode != "off" and self.cfg.focus.vod_transcribe and not STATE.stop.is_set():
+                            lamp("focus", "warn", "transcribing")
+                            try:
+                                cues = vod_cues_from_whisper(self.cfg, audio_src, dur, float(self.cfg.focus.vod_transcribe_max_minutes))
+                                log(f"speech read: {len(cues)} lines")
+                                lamp("focus", "ok", f"{len(cues)} lines read")
+                            except Exception as e:
+                                lamp("focus", "bad", "speech model failed")
+                                log(f"could not transcribe online audio: {str(e)[:120]}")
+                            expand_brief_async(self.cfg, self.focus)
+                    else:
+                        path = download_vod(src)
+                        self.source = FileSource(path)
+                        dur = vid_dur = self.source.duration
             else:
-                lamp("chat", "off", "no chat link given")
-            if (not cues and self.focus.mode != "off" and self.cfg.focus.vod_transcribe
-                    and not STATE.stop.is_set()):
-                lamp("focus", "warn", "transcribing")
-                log("no subtitles found, listening to the video with Whisper so I can find what you asked for (slow on CPU)")
-                try:
-                    cues = vod_cues_from_whisper(self.cfg, path, dur, float(self.cfg.focus.vod_transcribe_max_minutes))
-                    log(f"speech read: {len(cues)} lines")
-                    lamp("focus", "ok", f"{len(cues)} lines read")
-                except Exception as e:
-                    lamp("focus", "bad", "speech model failed")
-                    log(f"could not transcribe the video: {str(e)[:120]}")
-                expand_brief_async(self.cfg, self.focus)
+                STATE.busy = "Downloading video..." if is_url else "Opening video file..."
+                path = download_vod(src) if is_url else Path(src)
+                if not path.exists():
+                    raise RuntimeError(f"file not found: {path}")
+                chat_src = chat_url or (src if is_url else None)
+                self.source = FileSource(path)
+                dur = self.source.duration
+                vid_dur = dur
+                log(f"scanning {dur / 60:.0f} minutes of video for moments")
+                lamp("recorder", "off", "reading a file")
+
+                if is_url and not (explicit_subs and explicit_info):
+                    STATE.busy = "Fetching auto-captions and heatmap..."
+                    dl_sub, dl_info = fetch_vod_subtitles_and_info(src)
+                    sub_path = explicit_subs if (explicit_subs and explicit_subs.exists()) else dl_sub
+                    info_path = explicit_info if (explicit_info and explicit_info.exists()) else dl_info
+                else:
+                    sub_path, info_path = find_local_sidecars(path, subs_path=explicit_subs, info_path=explicit_info)
+
+                cues = parse_vtt(sub_path) if (sub_path and sub_path.exists()) else []
+                info_meta = parse_info_json(info_path) if (info_path and info_path.exists()) else {"heatmap": []}
+                heatmap = info_meta.get("heatmap") or []
+                if cues:
+                    log(f"transcript loaded: {len(cues)} cues ({sub_path.name})")
+                if heatmap:
+                    log(f"heatmap loaded: {len(heatmap)} buckets")
+
+                t = 0.0
+                lamp("audio", "warn", "scanning")
+                STATE.busy = "Scanning audio for loud moments..."
+                for chunk in audio_chunks(path):
+                    if STATE.stop.is_set():
+                        break
+                    dbs = db_per_second(chunk)
+                    self.audio.feed(t, dbs)
+                    t += len(dbs)
+                lamp("audio", "ok", "scanned")
+                self.chat = ChatTrigger(self.cfg.triggers, lambda k, tt, s, d: self.emit_signal(k, tt, s, d), 0.0)
+                if chat_src and self.cfg.triggers.chat_enabled and not STATE.stop.is_set():
+                    try:
+                        lamp("chat", "warn", "reading the chat replay")
+                        STATE.busy = "Reading chat replay..."
+                        log("reading the chat replay (this can take a few minutes for long streams)")
+                        for tt, text in chat_vod_times(chat_src):
+                            if STATE.stop.is_set():
+                                break
+                            self.chat.msg(tt, text)
+                        self.chat.close_through(dur)
+                        lamp("chat", "ok", "chat replay scanned")
+                    except ImportError:
+                        lamp("chat", "warn", "chat-downloader not installed")
+                    except Exception as e:
+                        lamp("chat", "warn", "no chat replay")
+                        log(f"no chat replay found: {str(e)[:120]}")
+                else:
+                    lamp("chat", "off", "no chat link given")
+                if (not cues and self.focus.mode != "off" and self.cfg.focus.vod_transcribe
+                        and not STATE.stop.is_set()):
+                    lamp("focus", "warn", "transcribing")
+                    log("no subtitles found, listening to the video with Whisper so I can find what you asked for (slow on CPU)")
+                    try:
+                        cues = vod_cues_from_whisper(self.cfg, path, dur, float(self.cfg.focus.vod_transcribe_max_minutes))
+                        log(f"speech read: {len(cues)} lines")
+                        lamp("focus", "ok", f"{len(cues)} lines read")
+                    except Exception as e:
+                        lamp("focus", "bad", "speech model failed")
+                        log(f"could not transcribe the video: {str(e)[:120]}")
+                    expand_brief_async(self.cfg, self.focus)
             with self.lock:
                 aud_sigs: list[dict] = []
                 chat_sigs: list[dict] = []
@@ -802,10 +891,13 @@ class App:
         }
         if isinstance(self.source, FileSource):
             meta["source_path"] = str(self.source.path)
+        elif isinstance(self.source, RemoteStreamSource):
+            meta["source_url"] = self.source.url
+            meta["source_duration"] = self.source.duration
         self.save_meta(meta)
         if not STATE.busy:
             STATE.busy = "Pulling the footage for a new clip"
-        if item.get("segments") and isinstance(self.source, FileSource):
+        if item.get("segments") and isinstance(self.source, (FileSource, RemoteStreamSource)):
             a2, b2, seg_meta = self.source.extract_segments(item["segments"], d / "raw.mp4")
             from .media import probe_duration
             raw_dur = probe_duration(d / "raw.mp4") or sum(s["out_end"] - s["out_start"] for s in seg_meta)
@@ -1020,7 +1112,9 @@ class App:
         if (d / "raw.mp4").exists():
             return True
         src = meta.get("source_path") or ""
-        return bool(src and Path(str(src)).exists())
+        if src and Path(str(src)).exists():
+            return True
+        return bool(meta.get("source_url"))
 
     def _rebuild_item_from_meta(self, meta: dict) -> dict:
         return {
@@ -1042,10 +1136,14 @@ class App:
                 self.save_meta(meta)
             return
         src_path = Path(str(meta.get("source_path") or ""))
-        if not src_path.exists():
+        src_url = str(meta.get("source_url") or "")
+        if src_path.exists():
+            fs = FileSource(src_path)
+        elif src_url:
+            fs = RemoteStreamSource(src_url, duration=float(meta.get("source_duration") or 0.0))
+        else:
             raise RuntimeError("original footage (raw.mp4) and source video are no longer available")
         STATE.busy = f"Recovering footage for clip {meta['id']}"
-        fs = FileSource(src_path)
         segs = meta.get("join_segments") or []
         if segs:
             pairs = [(float(s["src_start"]), float(s["src_end"])) for s in segs]

@@ -156,6 +156,7 @@ def parse_info_json(source: str | Path | dict) -> dict:
         "heatmap": heatmap,
         "duration": float(data.get("duration") or 0.0),
         "title": str(data.get("title") or ""),
+        "live_status": str(data.get("live_status") or ("is_live" if data.get("is_live") else "")),
     }
 
 
@@ -613,6 +614,41 @@ def scan_transcript_candidates(
                 "snippet": str(s.get("detail") or ""),
                 "snippet_hinglish": str(s.get("detail") or ""),
                 "detail": [str(s.get("detail") or "")],
+            }
+            cand["score"] = score_candidate_1_to_10(cand)
+            raw_windows.append(cand)
+
+    # Add standalone heatmap peak candidates when transcript cues produced little/no coverage (and not custom-brief blocked)
+    allow_hm_peaks = bool(heatmap) and (not strict or not focus.from_brief) and len(raw_windows) < 4
+    if allow_hm_peaks:
+        for b in sorted(heatmap, key=lambda x: -float(x.get("value") or 0.0))[:12]:
+            val = float(b.get("value") or 0.0)
+            if val < 0.30:
+                continue
+            st = (float(b["start_time"]) + float(b["end_time"])) / 2.0
+            if any(abs(w["t"] - st) < 45.0 for w in raw_windows):
+                continue
+            win = _clip_window_for_center(st, max(0.0, st - 6.0), total_dur)
+            raw_score = 3.0 + val * 6.5
+            cand = {
+                "t": round(st, 1),
+                "onset": round(max(0.0, st - 6.0), 1),
+                "win": win,
+                "category": "funny",
+                "cat_scores": {"funny": val * 4.0},
+                "kinds": {"heatmap"},
+                "matched_terms": ["most replayed"],
+                "laugh_count": 0,
+                "scream_count": 0,
+                "repeats": [],
+                "audio_peak": 0.0,
+                "chat_peak": 0.0,
+                "heatmap": round(val, 3),
+                "raw_score": round(raw_score, 3),
+                "strength": round(raw_score, 3),
+                "snippet": f"Most-replayed peak ({val:.0%})",
+                "snippet_hinglish": f"Most-replayed peak ({val:.0%})",
+                "detail": [f"heatmap {val:.2f}"],
             }
             cand["score"] = score_candidate_1_to_10(cand)
             raw_windows.append(cand)

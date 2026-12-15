@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import ai as ai_mod, credentials, features, studio_api
+from . import ai as ai_mod, credentials, features, media as media_mod, studio_api
 from .config import BASE, BUNDLE, CLIPS_DIR
 from .state import STATE, log, now_rel
 
@@ -211,6 +211,10 @@ def make_handler(app):
                     return self.send_json({"ok": True})
                 if path == "/api/pick_video":
                     return self.send_json({"ok": True, "path": features.pick_local_video_dialog()})
+                if path == "/api/probe_link":
+                    src = str(body.get("source") or body.get("url") or "")
+                    info = media_mod.probe_link(src)
+                    return self.send_json(info)
                 if path == "/api/job/start":
                     app.start_job(
                         str(body.get("source", "")),

@@ -63,8 +63,12 @@ def pick_encoder(cfg) -> list[str]:
 
 
 def audio_chunks(path, chunk_s=60):
-    """Yield raw float32 mono 16 kHz audio of a media file in chunks that hold whole seconds."""
-    cmd = [FFMPEG, "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
+    """Yield raw float32 mono 16 kHz audio of a media file or URL in chunks that hold whole seconds."""
+    src = str(path)
+    cmd = [FFMPEG, "-v", "error"]
+    if src.lower().startswith(("http://", "https://")):
+        cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+    cmd += ["-i", src, "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     size = SR * 4 * chunk_s
     try:
@@ -211,12 +215,171 @@ def live_status(url: str) -> str:
         return "unknown"
 
 
+def _normalize_source_str(src: str) -> str:
+    s = (src or "").strip().strip('"').strip("'")
+    if s.lower().startswith("file:///"):
+        from urllib.parse import unquote
+        s = unquote(s[8:] if os.name == "nt" else s[7:]).replace("/", os.sep)
+    return s
+
+
 def resolve_inputs(url: str) -> list[str]:
-    p = ytdlp("--no-playlist", "-g", "-f", "b[height<=720]/b", url)
-    urls = [u for u in p.stdout.split() if u.startswith("http")]
+    for fmt in ("bv*[height<=720]+ba/b[height<=720]/b", "b/bv*+ba/best"):
+        p = ytdlp("--no-playlist", "-g", "-f", fmt, url, check=False)
+        urls = [u.strip() for u in p.stdout.split() if u.strip().startswith("http")]
+        if urls:
+            return urls
+    raise RuntimeError("yt-dlp returned no stream address (check that the link is public and valid)")
+
+
+def resolve_audio_url(url: str) -> str:
+    p = ytdlp("--no-playlist", "-g", "-f", "ba/b", url, check=False)
+    urls = [u.strip() for u in p.stdout.split() if u.strip().startswith("http")]
     if not urls:
-        raise RuntimeError("yt-dlp returned no stream address")
-    return urls
+        raise RuntimeError("yt-dlp returned no audio stream address")
+    return urls[0]
+
+
+def probe_link(source: str) -> dict:
+    """Inspect a pasted URL or local file path and return metadata without downloading video."""
+    import json
+    src = _normalize_source_str(source)
+    if not src:
+        raise ValueError("paste a YouTube / Twitch / Kick link or enter a local video path")
+    is_url = src.lower().startswith(("http://", "https://"))
+    if not is_url:
+        p = Path(src).expanduser()
+        if not p.exists() or not p.is_file():
+            raise ValueError(f"video file not found: {src}")
+        dur = probe_duration(p)
+        from .moments import find_local_sidecars
+        sub_p, info_p = find_local_sidecars(p)
+        return {
+            "ok": True,
+            "is_url": False,
+            "source": str(p.resolve()),
+            "title": p.name,
+            "uploader": "Local file",
+            "duration": round(dur, 1),
+            "live_status": "local",
+            "suggested_mode": "vod",
+            "has_subs": bool(sub_p),
+            "has_heatmap": bool(info_p),
+            "thumbnail": "",
+        }
+
+    p = run([*_ytdlp_cmd(), "--no-warnings", "--no-playlist", "--dump-single-json", src], check=False)
+    raw = (p.stdout or "").strip()
+    data = None
+    for ln in reversed(raw.splitlines()):
+        ln = ln.strip()
+        if ln.startswith("{") and ln.endswith("}"):
+            try:
+                data = json.loads(ln)
+                break
+            except Exception:
+                pass
+    if not isinstance(data, dict):
+        err_msg = (p.stderr or "").strip().splitlines()[-1:] or ["Could not read link"]
+        raise RuntimeError(f"Could not load stream link: {err_msg[0][:180]}")
+
+    lstat = str(data.get("live_status") or ("is_live" if data.get("is_live") else "not_live"))
+    auto_caps = data.get("automatic_captions") or {}
+    manual_subs = data.get("subtitles") or {}
+    has_subs = bool(auto_caps or manual_subs)
+    has_hm = bool(data.get("heatmap"))
+    return {
+        "ok": True,
+        "is_url": True,
+        "source": src,
+        "title": str(data.get("title") or data.get("fulltitle") or "Online video"),
+        "uploader": str(data.get("uploader") or data.get("channel") or ""),
+        "duration": round(float(data.get("duration") or 0.0), 1),
+        "live_status": lstat,
+        "suggested_mode": "live" if lstat == "is_live" else "vod",
+        "has_subs": has_subs,
+        "has_heatmap": has_hm,
+        "thumbnail": str(data.get("thumbnail") or ""),
+    }
+
+
+class RemoteStreamSource:
+    """Video source that extracts only chosen clip windows directly from remote URLs without full download."""
+    kind = "remote"
+
+    def __init__(self, url: str, duration: float = 0.0):
+        self.url = url
+        self.duration = float(duration or 0.0)
+        self._urls: list[str] = []
+        self._lock = threading.Lock()
+
+    def _get_urls(self, force: bool = False) -> list[str]:
+        with self._lock:
+            if force or not self._urls:
+                self._urls = resolve_inputs(self.url)
+            return list(self._urls)
+
+    def extract(self, a: float, b: float, out: Path):
+        a2 = max(0.0, float(a))
+        b2 = min(self.duration, float(b)) if self.duration > 0 else max(a2 + 10.0, float(b))
+        dur = max(1.0, b2 - a2)
+        last_err = None
+        for attempt in range(2):
+            urls = self._get_urls(force=(attempt > 0))
+            cmd = [FFMPEG, "-y", "-v", "error"]
+            for u in urls[:2]:
+                cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-ss", f"{a2:.3f}", "-i", u]
+            if len(urls) >= 2:
+                cmd += ["-map", "0:v:0", "-map", "1:a:0?"]
+            cmd += ["-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k", out]
+            try:
+                run(cmd)
+                return a2, b2
+            except Exception as e:
+                last_err = e
+
+        # Fallback: yt-dlp native section download if host rejects direct HTTP seeking
+        section = f"*{a2:.1f}-{b2:.1f}"
+        cmd2 = [
+            *_ytdlp_cmd(), "--no-warnings", "--no-playlist",
+            "--download-sections", section,
+            "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+            "--merge-output-format", "mp4",
+            "-o", str(out), self.url,
+        ]
+        p = subprocess.run(cmd2, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if p.returncode == 0 and out.exists():
+            return a2, b2
+        raise RuntimeError(f"remote clip extraction failed: {str(last_err or p.stderr)[-240:]}")
+
+    def extract_segments(self, segments: list[tuple[float, float]], out: Path) -> tuple[float, float, list[dict]]:
+        clean = [(max(0.0, float(s)), min(self.duration, float(e)) if self.duration > 0 else float(e)) for s, e in segments]
+        clean = [(s, e) for s, e in clean if e - s >= 1.0]
+        if not clean:
+            raise RuntimeError("no valid segments to join")
+        if len(clean) == 1:
+            a2, b2 = self.extract(clean[0][0], clean[0][1], out)
+            return a2, b2, [{"src_start": round(a2, 2), "src_end": round(b2, 2), "out_start": 0.0, "out_end": round(b2 - a2, 2)}]
+        part_files = []
+        seg_meta = []
+        cur = 0.0
+        try:
+            for idx, (s, e) in enumerate(clean):
+                pf = out.with_name(f"{out.stem}_part{idx}.mp4")
+                a2, b2 = self.extract(s, e, pf)
+                part_files.append(pf)
+                dur = max(0.5, probe_duration(pf) or (b2 - a2))
+                seg_meta.append({"src_start": round(a2, 2), "src_end": round(b2, 2),
+                                 "out_start": round(cur, 2), "out_end": round(cur + dur, 2)})
+                cur += dur
+            lst = out.with_suffix(".join.txt")
+            lst.write_text("\n".join(concat_quote(p) for p in part_files), encoding="utf-8")
+            run([FFMPEG, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out])
+            lst.unlink(missing_ok=True)
+            return clean[0][0], clean[-1][1], seg_meta
+        finally:
+            for pf in part_files:
+                pf.unlink(missing_ok=True)
 
 
 def download_vod(url: str) -> Path:

@@ -246,5 +246,67 @@ class CaptionsAndFacecamTopTests(unittest.TestCase):
             self.assertNotIn("ORIGINAL_WORD", ass_txt)
 
 
+class OnlineReviewTests(unittest.TestCase):
+    def test_probe_link_and_remote_source_no_full_download(self):
+        from stream_clipper import media as media_mod
+        from stream_clipper import pipeline as pip_mod
+        cfg = _make_cfg()
+        fake_json = json.dumps({
+            "title": "CarryisLive GTA VI",
+            "uploader": "CarryisLive",
+            "duration": 14868,
+            "live_status": "was_live",
+            "automatic_captions": {"hi": [{"ext": "vtt"}]},
+            "heatmap": [{"start_time": 5500, "end_time": 5600, "value": 0.9}],
+        })
+        with mock.patch.object(media_mod, "run", return_value=mock.Mock(returncode=0, stdout=fake_json, stderr="")):
+            info = media_mod.probe_link("https://www.youtube.com/watch?v=CNsD2wIlzwM")
+        self.assertTrue(info["ok"])
+        self.assertTrue(info["is_url"])
+        self.assertEqual(info["suggested_mode"], "vod")
+        self.assertTrue(info["has_subs"])
+        self.assertTrue(info["has_heatmap"])
+
+        # Live URL auto-suggests live mode
+        live_json = json.dumps({"title": "Live Stream", "duration": 0, "live_status": "is_live"})
+        with mock.patch.object(media_mod, "run", return_value=mock.Mock(returncode=0, stdout=live_json, stderr="")):
+            info_live = media_mod.probe_link("https://www.youtube.com/watch?v=LIVE123")
+        self.assertEqual(info_live["suggested_mode"], "live")
+
+        # review_online=True picks clips using subs+heatmap and RemoteStreamSource without calling download_vod
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            vtt = d / "source.hi.vtt"
+            vtt.write_text("WEBVTT\n\n01:32:10.000 --> 01:32:16.000\nभाई सॉरी भाई सॉरी सॉरी गार्ड पुलिस\n", encoding="utf-8")
+            info_p = d / "source.info.json"
+            info_p.write_text(fake_json, encoding="utf-8")
+
+            with mock.patch.object(pip_mod.App, "load_clips"), \
+                 mock.patch.object(pip_mod.App, "cleanup_raw"):
+                app = pip_mod.App(cfg, "vod")
+            extracted = []
+
+            def _fake_extract(item):
+                extracted.append(item)
+
+            with mock.patch.object(pip_mod, "download_vod", side_effect=AssertionError("should not download full vod")), \
+                 mock.patch.object(pip_mod, "fetch_vod_subtitles_and_info", return_value=(vtt, info_p)), \
+                 mock.patch.object(pip_mod, "ai_rerank_moments", return_value=([{"t": 5533.0, "win": (5510.0, 5560.0), "category": "getting_caught", "score": 9, "title": "Caught at Airport 😂 GTA 6", "kinds": {"getting_caught"}, "detail": ["test"]}], "built-in")), \
+                 mock.patch.object(app, "extract", side_effect=_fake_extract):
+                app.run_vod("https://www.youtube.com/watch?v=CNsD2wIlzwM", top=1, options={"review_online": True})
+            self.assertIsInstance(app.source, media_mod.RemoteStreamSource)
+            self.assertEqual(len(extracted), 1)
+            app.shutdown()
+
+    def test_heatmap_peaks_when_no_subtitles_exist(self):
+        hm = [
+            {"start_time": 100.0, "end_time": 120.0, "value": 0.92},
+            {"start_time": 800.0, "end_time": 820.0, "value": 0.65},
+        ]
+        cands = mom_mod.scan_transcript_candidates([], dur=1200.0, heatmap=hm, top_candidates=10)
+        self.assertGreaterEqual(len(cands), 2)
+        self.assertAlmostEqual(cands[0]["t"], 110.0, delta=15.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -275,13 +275,15 @@ canvas{display:block;width:100%;height:155px}
         <div class="card">
           <h3>Source &amp; Local Video Upload <span class="sub" id="busy">Idle</span></h3>
           <div class="st-inline">
-            <input id="job-src" placeholder="Paste YouTube / Twitch / Kick link, or local video path..." style="flex:1;min-width:240px">
+            <input id="job-src" placeholder="Paste YouTube / Twitch / Kick link, or local video path..." style="flex:1;min-width:220px">
+            <button class="btn blue sm" id="job-link-ok" type="button" title="Verify link and load video details">Okay</button>
             <select id="job-mode" aria-label="Mode">
               <option value="vod">Video / Past stream</option>
               <option value="live">Live stream</option>
               <option value="simulate">Practice run (file)</option>
             </select>
           </div>
+          <div class="sub" id="job-link-info" hidden style="margin-top:6px;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08)"></div>
 
           <div class="dropzone" id="job-dropzone">
             <div class="dropzone-txt">
@@ -348,6 +350,7 @@ canvas{display:block;width:100%;height:155px}
               <label class="chk"><input type="checkbox" id="opt-longform"> Longform (16:9)</label>
               <label class="chk"><input type="checkbox" id="opt-vertical"> Vertical Live (9:16)</label>
               <label class="chk"><input type="checkbox" id="opt-watermark" checked> Watermark</label>
+              <label class="chk" title="Analyze online captions/heatmap and extract only chosen clips without downloading the entire video"><input type="checkbox" id="opt-online-review" checked> Review online (fast, no full download)</label>
             </div>
           </div>
 
@@ -930,6 +933,7 @@ function gatherJobOptions() {
     longform: $('#opt-longform').checked,
     vertical_live: $('#opt-vertical').checked,
     watermark_enabled: $('#opt-watermark').checked,
+    review_online: $('#opt-online-review').checked,
     join_moments: $('#opt-join').checked,
     focus: $('#opt-focus').value.trim(),
     ai_instructions: $('#opt-instructions').value.trim(),
@@ -1563,6 +1567,50 @@ async function handleJobVideoUpload(file) {
     setTimeout(() => { pw.hidden = true; }, 1200);
   }
 }
+
+async function verifyJobLink() {
+  const src = $('#job-src').value.trim();
+  const m = $('#job-msg');
+  const box = $('#job-link-info');
+  if (!src) {
+    m.className = 'jobmsg bad';
+    m.textContent = 'Paste a stream link or browse a video file first.';
+    box.hidden = true;
+    return;
+  }
+  const btn = $('#job-link-ok');
+  btn.disabled = true;
+  m.className = 'jobmsg';
+  m.textContent = 'Checking link...';
+  try {
+    const r = await post('/api/probe_link', {source: src});
+    if (r.suggested_mode) $('#job-mode').value = r.suggested_mode;
+    const durSec = Math.round(r.duration || 0);
+    const h = Math.floor(durSec / 3600), mm = Math.floor((durSec % 3600) / 60), ss = durSec % 60;
+    const durStr = durSec > 0 ? (h ? `${h}h ${String(mm).padStart(2,'0')}m` : `${mm}m ${String(ss).padStart(2,'0')}s`) : (r.live_status === 'is_live' ? 'Live' : 'Unknown length');
+    const tags = [
+      r.live_status === 'is_live' ? 'LIVE' : (r.is_url ? 'Online Video' : 'Local File'),
+      durStr,
+      r.has_subs ? 'Captions ready' : 'No captions',
+      r.has_heatmap ? 'Heatmap ready' : null,
+      (r.is_url && $('#opt-online-review').checked && r.live_status !== 'is_live') ? 'Fast online review (no full download)' : null,
+    ].filter(Boolean);
+    box.hidden = false;
+    box.innerHTML = `<b style="color:var(--ok)">${esc(r.title || 'Loaded')}</b>${r.uploader ? ` · <span>${esc(r.uploader)}</span>` : ''}<br><small>${esc(tags.join(' · '))}</small>`;
+    m.textContent = 'Link verified! Click Start Clipping to pick clips.';
+  } catch (err) {
+    box.hidden = true;
+    m.className = 'jobmsg bad';
+    m.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('#job-link-ok').onclick = verifyJobLink;
+$('#job-src').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); verifyJobLink(); }
+});
 
 $('#job-browse').onclick = async () => {
   const m = $('#job-msg'); m.className = 'jobmsg';
